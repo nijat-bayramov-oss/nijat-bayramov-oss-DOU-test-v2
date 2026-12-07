@@ -463,3 +463,63 @@ export const getAnalytics = onCall(async(request)=>{
   }
   return base;
 });
+
+
+export const importStudents = onCall(async(request)=>{
+  const orgId=inputOrg(request.data),uid=request.auth?.uid;
+  const member=await requireTeacher(orgId,uid);
+  const rows=request.data?.rows;
+  const idempotencyKey=clean(request.data?.idempotencyKey,120);
+  if(!Array.isArray(rows)||rows.length<1||rows.length>200||idempotencyKey.length<12)
+    throw new HttpsError("invalid-argument","Импортируйте от 1 до 200 строк и передайте ключ операции.");
+  const importId=hashKey(`${uid}:${idempotencyKey}`).slice(0,40);
+  const importRef=db.doc(`orgs/${orgId}/imports/${importId}`);
+  const previous=await importRef.get();
+  if(previous.exists)return previous.data()?.summary;
+  const seen=new Set<string>(),report:Array<{row:number;status:"created"|"updated"|"skipped"|"error";studentUid?:string;message?:string}>=[];
+  let created=0,updated=0,skipped=0,errors=0;
+  for(let i=0;i<rows.length;i++){
+    const raw=rows[i] as {displayName?:unknown;email?:unknown;externalId?:unknown;groupId?:unknown};
+    const displayName=clean(raw?.displayName,120),email=clean(raw?.email,254).toLocaleLowerCase("en-US");
+    const externalId=clean(raw?.externalId,100),groupId=clean(raw?.groupId,120);
+    if(!displayName){report.push({row:i+2,status:"error",message:"Не указано ФИО."});errors++;continue;}
+    if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){report.push({row:i+2,status:"error",message:"Некорректный email."});errors++;continue;}
+    if(!email&&!externalId){report.push({row:i+2,status:"error",message:"Укажите email или внешний ID для защиты от дублей."});errors++;continue;}
+    if(groupId){try{await requireGroupScope(orgId,groupId,uid!,String(member.role));}catch{report.push({row:i+2,status:"error",message:"Группа недоступна для вашего аккаунта."});errors++;continue;}}
+    const identityKey=email?hashKey(`email:${email}`):hashKey(`external:${externalId}`);
+    if(seen.has(identityKey)){report.push({row:i+2,status:"skipped",message:"Повтор этой записи в файле."});skipped++;continue;}
+    seen.add(identityKey);
+    const emailRef=email?db.doc(`orgs/${orgId}/identities/${hashKey(`email:${email}`)}`):null;
+    const externalRef=externalId?db.doc(`orgs/${orgId}/identities/${hashKey(`external:${externalId}`)}`):null;
+    const studentRef=db.collection(`orgs/${orgId}/students`).doc();
+    try{
+      const outcome=await db.runTransaction(async tx=>{
+        const refs=[emailRef,externalRef].filter((x):x is FirebaseFirestore.DocumentReference=>Boolean(x));
+        const identitySnaps=await Promise.all(refs.map(ref=>tx.get(ref)));
+        const ids=[...new Set(identitySnaps.filter(s=>s.exists).map(s=>String(s.data()?.studentUid)))];
+        if(ids.length>1)throw new Error("Email и внешний ID уже связаны с разными учащимися.");
+        const existingUid=ids[0];
+        const targetRef=existingUid?db.doc(`orgs/${orgId}/students/${existingUid}`):studentRef;
+        const existing=existingUid?await tx.get(targetRef):null;
+        const currentGroups=(existing?.data()?.groupIds as string[]|undefined)??[];
+        tx.set(targetRef,{displayName,email:email||existing?.data()?.email||null,
+          externalId:externalId||existing?.data()?.externalId||null,
+          groupIds:groupId?[...new Set([...currentGroups,groupId])]:currentGroups,
+          status:"active",updatedAt:FieldValue.serverTimestamp(),...(existingUid?{}:{createdAt:FieldValue.serverTimestamp()})},{merge:true});
+        for(const ref of refs)tx.set(ref,{studentUid:targetRef.id,updatedAt:FieldValue.serverTimestamp()},{merge:true});
+        if(groupId)tx.set(db.doc(`orgs/${orgId}/groups/${groupId}/members/${targetRef.id}`),{
+          status:"active",joinedAt:FieldValue.serverTimestamp(),source:"import"
+        },{merge:true});
+        return {studentUid:targetRef.id,updated:Boolean(existingUid)};
+      });
+      if(outcome.updated){updated++;report.push({row:i+2,status:"updated",studentUid:outcome.studentUid});}
+      else{created++;report.push({row:i+2,status:"created",studentUid:outcome.studentUid});}
+    }catch(e){errors++;report.push({row:i+2,status:"error",message:e instanceof Error?e.message:"Не удалось обработать строку."});}
+  }
+  const summary={importId,total:rows.length,created,updated,skipped,errors,rows:report};
+  await importRef.create({createdBy:uid,filename:clean(request.data?.filename,120)||"import.xlsx",
+    status:errors?"completed_with_errors":"completed",counts:{total:rows.length,created,updated,skipped,errors},
+    summary,createdAt:FieldValue.serverTimestamp(),completedAt:FieldValue.serverTimestamp()});
+  await db.collection(`orgs/${orgId}/audit`).add({actorUid:uid,action:"students.imported",entityType:"import",entityId:importId,timestamp:FieldValue.serverTimestamp(),metadata:{total:rows.length,created,updated,skipped,errors}});
+  return summary;
+});
