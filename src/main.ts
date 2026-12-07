@@ -49,6 +49,31 @@ async function groupsPage(user:User,member:Membership) {
     root.querySelector<HTMLFormElement>("#request-group")?.addEventListener("submit",async e=>{e.preventDefault();const fd=new FormData(e.currentTarget as HTMLFormElement);try{await call("submitGroupRequest",{proposedName:String(fd.get("proposedName")),reviewerTeacherUid:String(fd.get("reviewerTeacherUid"))});notice="Заявка отправлена выбранному преподавателю.";active="Заявки";void renderDashboard(user,member);}catch{notice="Не удалось отправить заявку. Проверьте название и выберите преподавателя.";void renderDashboard(user,member);}});
   }
 }
+async function analyticsPage(user:User,member:Membership) {
+  const [{exams},{groups}]=await Promise.all([
+    call<{},{exams:Array<{examId:string;title:string;groupIds:string[]}>}>("listExams",{}),
+    call<{},{groups:Group[]}>("listGroups",{})
+  ]);
+  const privileged=["owner","admin"].includes(member.role),teacher=member.role==="teacher";
+  const scopeOptions=privileged?["overall","group","student","question"]:["group","student","question"];
+  const labels:Record<string,string>={overall:"По всем группам",group:"По группе",student:"По учащемуся",question:"По вопросу"};
+  const body=`<section class="panel analytics-filter"><div><h2>Фильтры</h2><p class="muted">Данные показываются по засчитываемым попыткам.</p></div><form id="analytics-form" class="filter-grid"><label>Экзамен<select name="examId" required><option value="">Выберите экзамен</option>${exams.map(e=>`<option value="${esc(e.examId)}">${esc(e.title)}</option>`).join("")}</select></label><label>Срез<select name="scope">${scopeOptions.map(s=>`<option value="${s}">${labels[s]}</option>`).join("")}</select></label><label data-group-label>Группа<select name="groupId"><option value="">Выберите группу</option>${groups.map(g=>`<option value="${esc(g.groupId)}">${esc(g.name)}</option>`).join("")}</select></label><label data-student-label>UID учащегося<input name="studentUid" placeholder="Firebase UID" /></label><label data-question-label>ID вопроса<input name="questionId" placeholder="ID из банка" /></label><button>Показать</button></form><div id="analytics-results"></div></section>`;
+  shell(user,member,body,navTeacher);
+  const form=root.querySelector<HTMLFormElement>("#analytics-form")!;
+  const scope=form.elements.namedItem("scope") as HTMLSelectElement;
+  const toggle=()=>{const v=scope.value;root.querySelector<HTMLElement>("[data-group-label]")!.style.display=v==="overall"?"none":"grid";root.querySelector<HTMLElement>("[data-student-label]")!.style.display=v==="student"?"grid":"none";root.querySelector<HTMLElement>("[data-question-label]")!.style.display=v==="question"?"grid":"none";};
+  scope.addEventListener("change",toggle);toggle();
+  form.addEventListener("submit",async e=>{e.preventDefault();const fd=new FormData(form);const target=root.querySelector<HTMLDivElement>("#analytics-results")!;target.innerHTML='<p class="muted">Загружаем агрегаты…</p>';
+    try{const data=await call<Record<string,string>,Record<string,unknown>>("getAnalytics",{scope:String(fd.get("scope")),examId:String(fd.get("examId")),groupId:String(fd.get("groupId")||""),studentUid:String(fd.get("studentUid")||""),questionId:String(fd.get("questionId")||"")});
+      const metrics=[["Попытки",data.attempts],["Учащиеся",data.students],["Средний балл",data.averageScore],["Медиана",data.medianScore],["Прохождение",String(data.passRate??0)+"%"]];
+      let extra="";
+      if(Array.isArray(data.studentsList)){const rows=data.studentsList as Array<{studentUid:string;attempts:number;bestScore:number}>;extra=`<h3>По учащимся</h3><div class="analytics-bars">${rows.map(x=>`<div class="bar-row"><span>${esc(x.studentUid.slice(0,10))}</span><div><i style="width:${Math.max(3,Math.min(100,Number(x.bestScore)||0))}%"></i></div><b>${x.bestScore} · ${x.attempts} попыт.</b></div>`).join("")}</div>`;}
+      if(Array.isArray(data.history)){extra=`<h3>История попыток</h3><div class="analytics-table"><table><thead><tr><th>№</th><th>Баллы</th><th>Учтена</th><th>Дата</th></tr></thead><tbody>${(data.history as Array<{attemptNo:number;score:number;maxScore:number;counted:boolean;submittedAt:string|null}>).map(x=>`<tr><td>${x.attemptNo}</td><td>${x.score}/${x.maxScore}</td><td>${x.counted?"Да":"Нет"}</td><td>${esc(x.submittedAt??"—")}</td></tr>`).join("")}</tbody></table></div>`;}
+      if(Array.isArray(data.responseDistribution)){extra=`<h3>Ответы на вопрос · верно ${data.correctRate}%</h3><div class="analytics-bars">${(data.responseDistribution as Array<{answer:unknown;count:number}>).map(x=>{const text=JSON.stringify(x.answer);return `<div class="bar-row"><span>${esc(text.length>32?text.slice(0,32)+"…":text)}</span><div><i style="width:${Math.max(3,Math.min(100,Number(x.count)*100/Math.max(1,Number(data.questionAttempts))))}%"></i></div><b>${x.count}</b></div>`;}).join("")}</div>`;}
+      target.innerHTML=`<div class="metric-grid">${metrics.map(([k,v])=>`<article class="metric"><span>${esc(String(k))}</span><strong>${esc(String(v??"—"))}</strong></article>`).join("")}</div>${extra}${data.truncated?"<p class='notice'>Показана выборка до 1000 попыток; уточните период или экзамен.</p>":""}`;
+    }catch{target.innerHTML='<p class="error">Нет доступа к этому срезу или данные пока недоступны.</p>';}
+  });
+}
 async function examPage(user:User,member:Membership) {
   const [{exams},{groups}]=await Promise.all([
     call<{},{exams:Array<{examId:string;title:string;groupIds:string[];attemptPolicy:{maxAttempts:number|null;selection:string}}}>("listExams",{}),
@@ -104,6 +129,7 @@ async function renderDashboard(user:User,member:Membership) {
   if(!teacher&&member.role!=="student"){root.innerHTML=`<main class="login"><h1>Нет доступа</h1><p class="muted">Роль этой учётной записи не поддерживается.</p><button id="logout">Выйти</button></main>`;root.querySelector("#logout")!.addEventListener("click",()=>signOut(auth!));return;}
   if(active==="Группы"){try{await groupsPage(user,member);}catch{notice="Не удалось загрузить группы из staging.";shell(user,member,empty("Ошибка загрузки","Проверьте Cloud Functions и доступ к staging."),teacher?navTeacher:["Группы","Заявки"]);}return;}
   if(active==="Заявки"){try{await requestsPage(user,member);}catch{shell(user,member,empty("Ошибка загрузки","Проверьте Cloud Functions и доступ к staging."),teacher?navTeacher:["Группы","Заявки","Экзамены"]);}return;}
+  if(active==="Аналитика"&&teacher){try{await analyticsPage(user,member);}catch{shell(user,member,empty("Аналитика недоступна","Проверьте доступ к экзаменам и группам."),navTeacher);}return;}
   if(active==="Экзамены"&&member.role==="student"){try{await examPage(user,member);}catch{shell(user,member,empty("Ошибка загрузки","Проверьте Cloud Functions и доступ к staging."),["Группы","Заявки","Экзамены"]);}return;}
   const navItems=teacher?navTeacher:["Группы","Заявки","Экзамены"]; if(!navItems.includes(active))active=navItems[0];
   const body=active==="Обзор"?`<section class="welcome"><div><p class="eyebrow light">DOU-TEST · 2.0</p><h2>Добро пожаловать, ${esc((member.displayName||"пользователь").split(" ")[0])}</h2><p>${teacher?"Управляйте группами и заявками учащихся.":"Выберите группу или проверьте статус своей заявки."}</p></div><div class="welcome-icon">✦</div></section><section class="cards"><article class="metric"><span>Активные группы</span><strong>—</strong><small>Откройте раздел «Группы»</small></article><article class="metric"><span>Заявки</span><strong>—</strong><small>Статус обновляется при открытии раздела</small></article><article class="metric"><span>Попытки</span><strong>—</strong><small>Экзамены будут подключены следующим этапом</small></article></section>`:empty("Раздел "+active,"Этот этап ещё не реализован.");
