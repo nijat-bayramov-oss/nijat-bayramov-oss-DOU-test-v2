@@ -1,4 +1,5 @@
 import "./style.css";
+import * as XLSX from "xlsx";
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut, type User } from "firebase/auth";
 import { doc, getDoc } from "firebase/firestore";
 import { getFunctions, httpsCallable } from "firebase/functions";
@@ -47,6 +48,61 @@ async function groupsPage(user:User,member:Membership) {
   else {
     try{const {teachers}=await call<{},{teachers:Teacher[]}>("listTeachers",{});const sel=root.querySelector<HTMLSelectElement>('[name="reviewerTeacherUid"]');if(sel)sel.innerHTML='<option value="">Выберите преподавателя</option>'+teachers.map(t=>`<option value="${esc(t.uid)}">${esc(t.displayName)} · ${esc(t.role)}</option>`).join("");}catch{}
     root.querySelector<HTMLFormElement>("#request-group")?.addEventListener("submit",async e=>{e.preventDefault();const fd=new FormData(e.currentTarget as HTMLFormElement);try{await call("submitGroupRequest",{proposedName:String(fd.get("proposedName")),reviewerTeacherUid:String(fd.get("reviewerTeacherUid"))});notice="Заявка отправлена выбранному преподавателю.";active="Заявки";void renderDashboard(user,member);}catch{notice="Не удалось отправить заявку. Проверьте название и выберите преподавателя.";void renderDashboard(user,member);}});
+  }
+}
+async function importPage(user:User,member:Membership) {
+  const {groups}=await call<{},{groups:Group[]}>("listGroups",{});
+  let headers:string[]=[],rows:unknown[][]=[],fileName="";
+  const body=`<section class="panel"><h2>Импорт учащихся</h2><p class="muted">Загрузите XLSX/XLS до 10 МБ и сопоставьте столбцы. Принимается до 200 строк за один импорт. Пароли и файлы не отправляются; передаются только подтверждённые строки.</p><p class="notice">Для защиты от дублей в каждой строке укажите email или внешний ID. Совпадение только по ФИО не объединяется автоматически.</p><label class="file-drop">Выберите Excel-файл<input id="xlsx-file" type="file" accept=".xlsx,.xls" /></label><div id="import-mapping"></div></section>`;
+  shell(user,member,body,navTeacher);
+  const input=root.querySelector<HTMLInputElement>("#xlsx-file")!;
+  input.addEventListener("change",async()=>{
+    const file=input.files?.[0];if(!file)return;
+    if(file.size>10*1024*1024){notice="Файл превышает ограничение 10 МБ.";void renderDashboard(user,member);return;}
+    try{
+      const book=XLSX.read(await file.arrayBuffer(),{type:"array",cellDates:false});
+      const sheet=book.Sheets[book.SheetNames[0]];
+      const matrix=XLSX.utils.sheet_to_json<unknown[]>(sheet,{header:1,defval:"",raw:false});
+      if(matrix.length<2){notice="В файле нет строк с данными.";void renderDashboard(user,member);return;}
+      headers=(matrix[0]??[]).map((x,i)=>String(x||`Столбец ${i+1}`).trim());
+      rows=matrix.slice(1).filter(row=>row.some(cell=>String(cell??"").trim()));
+      fileName=file.name;
+      if(rows.length>200){notice="В файле больше 200 строк. Разделите список на несколько файлов.";void renderDashboard(user,member);return;}
+      showMapping();
+    }catch{notice="Не удалось прочитать Excel. Сохраните файл как .xlsx и попробуйте снова.";void renderDashboard(user,member);}
+  });
+  function showMapping(){
+    const target=root.querySelector<HTMLDivElement>("#import-mapping");if(!target)return;
+    const choose=(field:string,label:string,required=false)=>`<label>${label}<select data-map="${field}" ${required?"required":""}><option value="">Не сопоставлять</option>${headers.map((h,i)=>`<option value="${i}" ${(/фио|имя|name|email|почт|внешн.*id|external|групп|group/i.test(h)&&((field==="displayName"&&/фио|имя|name/i.test(h))||(field==="email"&&/email|почт/i.test(h))||(field==="externalId"&&/внешн.*id|external/i.test(h))||(field==="groupName"&&/групп|group/i.test(h))))?"selected":"")}>${esc(h)}</option>`).join("")}</select></label>`;
+    target.innerHTML=`<h3>Сопоставление столбцов</h3><div class="mapping-grid">${choose("displayName","ФИО учащегося",true)}${choose("email","Email")}${choose("externalId","Внешний ID")}${choose("groupName","Название группы")}</div><div class="preview-wrap"><h3>Предпросмотр · ${rows.length} строк</h3><div id="preview-table"></div><button id="confirm-import">Импортировать список</button></div>`;
+    const renderPreview=()=>{
+      const map=Object.fromEntries([...target.querySelectorAll<HTMLSelectElement>("[data-map]")].map(s=>[s.dataset.map!,s.value]));
+      const sample=(rows as unknown[][]).slice(0,8);
+      const data=sample.map(row=>({displayName:row[Number(map.displayName)]??"",email:map.email?row[Number(map.email)]??"":"",externalId:map.externalId?row[Number(map.externalId)]??"":"",groupName:map.groupName?row[Number(map.groupName)]??"":""}));
+      const unknown=data.filter(d=>String(d.groupName).trim()&&!groups.some(g=>g.name.trim().toLocaleLowerCase("ru-RU")===String(d.groupName).trim().toLocaleLowerCase("ru-RU"))).length;
+      target.querySelector("#preview-table")!.innerHTML=`<table><thead><tr><th>ФИО</th><th>Email</th><th>Внешний ID</th><th>Группа</th></tr></thead><tbody>${data.map(d=>`<tr><td>${esc(String(d.displayName))}</td><td>${esc(String(d.email))}</td><td>${esc(String(d.externalId))}</td><td>${esc(String(d.groupName))}</td></tr>`).join("")}</tbody></table>${unknown?`<p class="error">${unknown} из первых ${data.length} строк ссылаются на неизвестную группу. Проверьте написание; неизвестные названия не назначаются.</p>`:""}`;
+    };
+    target.querySelectorAll<HTMLSelectElement>("[data-map]").forEach(s=>s.addEventListener("change",renderPreview));renderPreview();
+    target.querySelector("#confirm-import")!.addEventListener("click",async()=>{
+      const mapping=Object.fromEntries([...target.querySelectorAll<HTMLSelectElement>("[data-map]")].map(s=>[s.dataset.map!,s.value]));
+      if(!mapping.displayName){notice="Сопоставьте обязательную колонку ФИО.";showMapping();return;}
+      const normalized=(v:unknown)=>String(v??"").trim().replace(/\s+/g," ").toLocaleLowerCase("ru-RU");
+      const mapped=(rows as unknown[][]).map(row=>{
+        const groupName=mapping.groupName?String(row[Number(mapping.groupName)]??"").trim():"";
+        const group=groups.find(g=>normalized(g.name)===normalized(groupName));
+        return {displayName:String(row[Number(mapping.displayName)]??"").trim(),
+          email:mapping.email?String(row[Number(mapping.email)]??"").trim():"",
+          externalId:mapping.externalId?String(row[Number(mapping.externalId)]??"").trim():"",
+          groupId:group?.groupId??""};
+      });
+      const badGroup=mapped.find((x,i)=>mapping.groupName&&String((rows as unknown[][])[i][Number(mapping.groupName)]??"").trim()&&!x.groupId);
+      if(badGroup){notice="Исправьте названия групп в файле или уберите сопоставление этой колонки.";showMapping();return;}
+      const button=target.querySelector<HTMLButtonElement>("#confirm-import")!;button.disabled=true;button.textContent="Импортируем…";
+      try{
+        const result=await call<{rows:typeof mapped;filename:string;idempotencyKey:string},{created:number;updated:number;skipped:number;errors:number;rows:Array<{row:number;status:string;message?:string}>}>("importStudents",{rows:mapped,filename:fileName,idempotencyKey:crypto.randomUUID()});
+        target.innerHTML=`<div class="import-result"><h3>Импорт завершён</h3><div class="metric-grid">${[["Создано",result.created],["Обновлено",result.updated],["Пропущено",result.skipped],["Ошибки",result.errors]].map(([k,v])=>`<article class="metric"><span>${k}</span><strong>${v}</strong></article>`).join("")}</div><div class="analytics-table"><table><thead><tr><th>Строка</th><th>Статус</th><th>Комментарий</th></tr></thead><tbody>${result.rows.filter(x=>x.status==="error"||x.status==="skipped").map(x=>`<tr><td>${x.row}</td><td>${esc(x.status)}</td><td>${esc(x.message??"")}</td></tr>`).join("")}</tbody></table></div></div>`;
+      }catch{button.disabled=false;button.textContent="Повторить импорт";notice="Импорт не завершён. Проверьте права, данные и доступность backend."; }
+    });
   }
 }
 async function analyticsPage(user:User,member:Membership) {
@@ -129,6 +185,7 @@ async function renderDashboard(user:User,member:Membership) {
   if(!teacher&&member.role!=="student"){root.innerHTML=`<main class="login"><h1>Нет доступа</h1><p class="muted">Роль этой учётной записи не поддерживается.</p><button id="logout">Выйти</button></main>`;root.querySelector("#logout")!.addEventListener("click",()=>signOut(auth!));return;}
   if(active==="Группы"){try{await groupsPage(user,member);}catch{notice="Не удалось загрузить группы из staging.";shell(user,member,empty("Ошибка загрузки","Проверьте Cloud Functions и доступ к staging."),teacher?navTeacher:["Группы","Заявки"]);}return;}
   if(active==="Заявки"){try{await requestsPage(user,member);}catch{shell(user,member,empty("Ошибка загрузки","Проверьте Cloud Functions и доступ к staging."),teacher?navTeacher:["Группы","Заявки","Экзамены"]);}return;}
+  if(active==="Импорт Excel"&&teacher){try{await importPage(user,member);}catch{shell(user,member,empty("Импорт недоступен","Проверьте доступ к группам и staging."),navTeacher);}return;}
   if(active==="Аналитика"&&teacher){try{await analyticsPage(user,member);}catch{shell(user,member,empty("Аналитика недоступна","Проверьте доступ к экзаменам и группам."),navTeacher);}return;}
   if(active==="Экзамены"&&member.role==="student"){try{await examPage(user,member);}catch{shell(user,member,empty("Ошибка загрузки","Проверьте Cloud Functions и доступ к staging."),["Группы","Заявки","Экзамены"]);}return;}
   const navItems=teacher?navTeacher:["Группы","Заявки","Экзамены"]; if(!navItems.includes(active))active=navItems[0];
