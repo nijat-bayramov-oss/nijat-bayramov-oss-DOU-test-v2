@@ -145,7 +145,7 @@ export const listGroups = onCall(async (request) => {
   const snap = await db.collection(`orgs/${orgId}/groups`).where("status", "==", "active").get();
   return { groups: snap.docs
     .filter((d) => member.role !== "teacher" || (d.data().teacherUids as string[] | undefined)?.includes(uid!) === true)
-    .map((d) => ({ groupId: d.id, name: d.data().name as string, teacherUids: d.data().teacherUids ?? [] })) };
+    .map((d) => ({ groupId: d.id, name: d.data().name as string, teacherUids: d.data().teacherUids ?? [], joined: member.role === "student" && ((d.data().memberUids as string[]|undefined)?.includes(uid!) ?? false) })) };
 });
 
 export const listGroupRequests = onCall(async (request) => {
@@ -522,4 +522,67 @@ export const importStudents = onCall(async(request)=>{
     summary,createdAt:FieldValue.serverTimestamp(),completedAt:FieldValue.serverTimestamp()});
   await db.collection(`orgs/${orgId}/audit`).add({actorUid:uid,action:"students.imported",entityType:"import",entityId:importId,timestamp:FieldValue.serverTimestamp(),metadata:{total:rows.length,created,updated,skipped,errors}});
   return summary;
+});
+
+
+export const registerStudent = onCall(async(request)=>{
+  const orgId=inputOrg(request.data),uid=request.auth?.uid;
+  if(!uid)throw new HttpsError("unauthenticated","Войдите в подтверждённую учётную запись.");
+  if(request.auth?.token.email_verified!==true)throw new HttpsError("failed-precondition","Сначала подтвердите email.");
+  const email=clean(request.auth.token.email,254).toLocaleLowerCase("en-US");
+  if(!email)throw new HttpsError("failed-precondition","В аккаунте не задан email.");
+  const identityRef=db.doc(`orgs/${orgId}/identities/${hashKey(`email:${email}`)}`);
+  const [identitySnap,orgSnap]=await Promise.all([identityRef.get(),db.doc(`orgs/${orgId}`).get()]);
+  const importedUid=identitySnap.exists?clean(identitySnap.data()?.studentUid,128):"";
+  const importedRef=importedUid?db.doc(`orgs/${orgId}/students/${importedUid}`):null;
+  const profileRef=db.doc(`orgs/${orgId}/students/${uid}`);
+  const memberRef=db.doc(`orgs/${orgId}/members/${uid}`);
+  const displayName=clean(request.data?.displayName,120);
+  const groupIds=importedRef?(await importedRef.get()).data()?.groupIds as string[]|undefined:[];
+  if(importedUid&&importedUid!==uid&&(groupIds?.length??0)>20)throw new HttpsError("resource-exhausted","Обратитесь к преподавателю: у профиля слишком много групп для автоматической привязки.");
+  if(!importedUid&&orgSnap.data()?.settings?.allowSelfRegistration!==true)
+    throw new HttpsError("permission-denied","Самостоятельная регистрация отключена. Попросите преподавателя импортировать ваш email.");
+  const groupRefs=(groupIds??[]).map(id=>db.doc(`orgs/${orgId}/groups/${id}/members/${importedUid}`));
+  const newGroupRefs=(groupIds??[]).map(id=>db.doc(`orgs/${orgId}/groups/${id}/members/${uid}`));
+  await db.runTransaction(async tx=>{
+    const [memberSnap,profileSnap,oldProfile,...oldMemberships]=await Promise.all([
+      tx.get(memberRef),tx.get(profileRef),importedRef?tx.get(importedRef):Promise.resolve(null),...groupRefs.map(ref=>tx.get(ref))
+    ]);
+    if(memberSnap.exists){
+      if(memberSnap.data()?.role==="student"&&memberSnap.data()?.status==="active")return;
+      throw new HttpsError("permission-denied","Эта учётная запись уже имеет другую роль.");
+    }
+    const name=displayName||clean(oldProfile?.data()?.displayName,120)||clean(request.auth?.token.name,120);
+    if(name.length<2)throw new HttpsError("invalid-argument","Укажите ФИО.");
+    tx.set(profileRef,{displayName:name,email,status:"active",groupIds:oldProfile?.data()?.groupIds??[],
+      createdAt:oldProfile?.data()?.createdAt??FieldValue.serverTimestamp(),updatedAt:FieldValue.serverTimestamp()},{merge:true});
+    tx.create(memberRef,{role:"student",status:"active",displayName:name,createdAt:FieldValue.serverTimestamp()});
+    if(identitySnap.exists)tx.update(identityRef,{studentUid:uid,linkedAt:FieldValue.serverTimestamp()});
+    for(let i=0;i<(oldMemberships.length);i++){
+      const old=oldMemberships[i]; if(old?.exists){
+        tx.set(newGroupRefs[i],{...old.data(),status:"active",joinedAt:FieldValue.serverTimestamp()},{merge:true});
+        tx.update(groupRefs[i],{status:"removed",movedToUid:uid});
+      }
+    }
+    if(importedRef&&importedUid!==uid&&oldProfile?.exists)tx.update(importedRef,{status:"linked",linkedToUid:uid,updatedAt:FieldValue.serverTimestamp()});
+  });
+  return {registered:true,displayName:displayName||clean((await profileRef.get()).data()?.displayName,120)};
+});
+
+export const joinGroup = onCall(async(request)=>{
+  const orgId=inputOrg(request.data),uid=request.auth?.uid;
+  const member=await requireMember(orgId,uid);
+  if(member.role!=="student")throw new HttpsError("permission-denied","В группу может вступить учащийся.");
+  const groupId=clean(request.data?.groupId,120);
+  const groupRef=db.doc(`orgs/${orgId}/groups/${groupId}`);
+  const profileRef=db.doc(`orgs/${orgId}/students/${uid}`);
+  const memberRef=groupRef.collection("members").doc(uid);
+  await db.runTransaction(async tx=>{
+    const [g,p]=await Promise.all([tx.get(groupRef),tx.get(profileRef)]);
+    if(!g.exists||g.data()?.status!=="active")throw new HttpsError("not-found","Активная группа не найдена.");
+    tx.set(memberRef,{status:"active",joinedAt:FieldValue.serverTimestamp(),source:"self"},{merge:true});
+    tx.set(profileRef,{groupIds:FieldValue.arrayUnion(groupId),updatedAt:FieldValue.serverTimestamp()},{merge:true});
+    tx.update(groupRef,{memberUids:FieldValue.arrayUnion(uid)});
+  });
+  return {groupId,joined:true};
 });
