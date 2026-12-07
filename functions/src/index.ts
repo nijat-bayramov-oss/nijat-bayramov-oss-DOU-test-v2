@@ -165,3 +165,13 @@ export const listGroupRequests = onCall(async (request) => {
     reviewerTeacherUid: d.data().reviewerTeacherUid
   })) };
 });
+
+
+export const listTeachers = onCall(async (request) => {
+  const orgId = inputOrg(request.data);
+  await requireMember(orgId, request.auth?.uid);
+  const snap = await db.collection(`orgs/${orgId}/members`).where("status", "==", "active").get();
+  return { teachers: snap.docs
+    .filter((d) => ["owner", "admin", "teacher"].includes(String(d.data().role)))
+    .map((d) => ({ uid: d.id, displayName: clean(d.data().displayName, 100) || d.id, role: d.data().role })) };
+});
