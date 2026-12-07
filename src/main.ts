@@ -49,6 +49,49 @@ async function groupsPage(user:User,member:Membership) {
     root.querySelector<HTMLFormElement>("#request-group")?.addEventListener("submit",async e=>{e.preventDefault();const fd=new FormData(e.currentTarget as HTMLFormElement);try{await call("submitGroupRequest",{proposedName:String(fd.get("proposedName")),reviewerTeacherUid:String(fd.get("reviewerTeacherUid"))});notice="Заявка отправлена выбранному преподавателю.";active="Заявки";void renderDashboard(user,member);}catch{notice="Не удалось отправить заявку. Проверьте название и выберите преподавателя.";void renderDashboard(user,member);}});
   }
 }
+async function examPage(user:User,member:Membership) {
+  const [{exams},{groups}]=await Promise.all([
+    call<{},{exams:Array<{examId:string;title:string;groupIds:string[];attemptPolicy:{maxAttempts:number|null;selection:string}}}>("listExams",{}),
+    call<{},{groups:Group[]}>("listGroups",{})
+  ]);
+  const byId=new Map(groups.map(g=>[g.groupId,g]));
+  const body=exams.length?`<div class="exam-list">${exams.map(exam=>{
+    const available=exam.groupIds.map(id=>byId.get(id)).filter((g):g is Group=>Boolean(g));
+    if(!available.length)return "";
+    return `<article class="panel exam-card"><div><p class="eyebrow">ЭКЗАМЕН</p><h2>${esc(exam.title)}</h2><p class="muted">Попытки: ${exam.attemptPolicy.maxAttempts===null?"без ограничения":String(exam.attemptPolicy.maxAttempts)} · учитывается: ${esc(exam.attemptPolicy.selection)}</p></div><label>Группа<select data-group-for="${esc(exam.examId)}">${available.map(g=>`<option value="${esc(g.groupId)}">${esc(g.name)}</option>`).join("")}</select></label><button data-start-exam="${esc(exam.examId)}">Начать попытку</button></article>`;
+  }).join("")}</div>`:empty("Доступных экзаменов пока нет","Когда преподаватель опубликует экзамен для вашей группы, он появится здесь.");
+  shell(user,member,body,["Группы","Заявки","Экзамены"]);
+  root.querySelectorAll<HTMLButtonElement>("[data-start-exam]").forEach(button=>button.addEventListener("click",async()=>{
+    const examId=button.dataset.startExam!,groupId=root.querySelector<HTMLSelectElement>(`[data-group-for="${CSS.escape(examId)}"]`)!.value;
+    try{
+      const started=await call<{examId:string;groupId:string;idempotencyKey:string},{attemptId:string;attemptNo:number;questions:Array<{id:string;type:string;points:number;question:string;options?:string[];pairs?:Array<{left:string}>}>}>("startAttempt",{examId,groupId,idempotencyKey:crypto.randomUUID()});
+      renderAttempt(user,member,examId,started);
+    }catch{notice="Не удалось начать попытку. Возможно, лимит исчерпан или экзамен закрыт.";void renderDashboard(user,member);}
+  }));
+}
+function renderAttempt(user:User,member:Membership,examId:string,started:{attemptId:string;attemptNo:number;questions:Array<{id:string;type:string;points:number;question:string;options?:string[];pairs?:Array<{left:string}>}>}) {
+  const questions=started.questions;
+  const body=`<form id="attempt-form" class="attempt-form"><div class="panel"><p class="eyebrow">ПОПЫТКА №${started.attemptNo}</p><h2>Внимательно прочитайте задания</h2><p class="muted">Ответы проверяются сервером. После отправки изменить их нельзя.</p></div>${questions.map((q,i)=>{
+    let field="";
+    if(q.type==="single"||q.type==="multiple"||q.type==="case")field=(q.options??[]).map((option,index)=>`<label class="answer"><input type="${q.type==="single"?"radio":"checkbox"}" name="q-${esc(q.id)}" value="${index}"/><span>${esc(option)}</span></label>`).join("");
+    else if(q.type==="input")field=`<input name="q-${esc(q.id)}" type="text" required />`;
+    else if(q.type==="matching")field=(q.pairs??[]).map((pair,index)=>`<label class="match-row"><span>${esc(pair.left)}</span><select name="q-${esc(q.id)}-${index}" required><option value="">Выберите соответствие</option>${(q.options??[]).map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join("")}</select></label>`).join("");
+    return `<section class="panel question"><p class="eyebrow">ЗАДАНИЕ ${i+1} · ${q.points} Б.</p><h3>${esc(q.question)}</h3><div class="answer-list">${field}</div></section>`;
+  }).join("")}<button class="submit-attempt">Завершить и отправить</button></form>`;
+  shell(user,member,body,["Группы","Заявки","Экзамены"]);
+  root.querySelector<HTMLFormElement>("#attempt-form")!.addEventListener("submit",async event=>{
+    event.preventDefault();const form=event.currentTarget as HTMLFormElement;const answers:Record<string,unknown>={};
+    for(const q of questions){
+      if(q.type==="multiple"||q.type==="case")answers[q.id]=[...form.querySelectorAll<HTMLInputElement>(`[name="q-${CSS.escape(q.id)}"]:checked`)].map(x=>Number(x.value));
+      else if(q.type==="single")answers[q.id]=Number(new FormData(form).get(`q-${q.id}`));
+      else if(q.type==="input")answers[q.id]=new FormData(form).get(`q-${q.id}`);
+      else if(q.type==="matching"){const pairs:Record<string,string>={};(q.pairs??[]).forEach((_,i)=>pairs[String(i)]=String(new FormData(form).get(`q-${q.id}-${i}`)??""));answers[q.id]=pairs;}
+    }
+    const submit=form.querySelector<HTMLButtonElement>(".submit-attempt")!;submit.disabled=true;submit.textContent="Проверяем…";
+    try{const result=await call<{examId:string;attemptId:string;answers:Record<string,unknown>},{score:number;maxScore:number;counted:boolean}>("submitAttempt",{examId,attemptId:started.attemptId,answers});notice=`Попытка завершена: ${result.score} из ${result.maxScore} баллов. ${result.counted?"Она учитывается в результате.":"Политика выбора результата будет применена преподавателем."}`;active="Экзамены";void renderDashboard(user,member);}
+    catch{submit.disabled=false;submit.textContent="Повторить отправку";notice="Не удалось отправить ответы. Проверьте соединение и повторите отправку.";}
+  });
+}
 async function requestsPage(user:User,member:Membership) {
   const {requests}=await call<{},{requests:RequestRow[]}>("listGroupRequests",{});
   const teacher=["owner","admin","teacher"].includes(member.role);
@@ -60,8 +103,9 @@ async function renderDashboard(user:User,member:Membership) {
   const teacher=["owner","admin","teacher"].includes(member.role);
   if(!teacher&&member.role!=="student"){root.innerHTML=`<main class="login"><h1>Нет доступа</h1><p class="muted">Роль этой учётной записи не поддерживается.</p><button id="logout">Выйти</button></main>`;root.querySelector("#logout")!.addEventListener("click",()=>signOut(auth!));return;}
   if(active==="Группы"){try{await groupsPage(user,member);}catch{notice="Не удалось загрузить группы из staging.";shell(user,member,empty("Ошибка загрузки","Проверьте Cloud Functions и доступ к staging."),teacher?navTeacher:["Группы","Заявки"]);}return;}
-  if(active==="Заявки"){try{await requestsPage(user,member);}catch{shell(user,member,empty("Ошибка загрузки","Проверьте Cloud Functions и доступ к staging."),teacher?navTeacher:["Группы","Заявки"]);}return;}
-  const navItems=teacher?navTeacher:["Группы","Заявки"]; if(!navItems.includes(active))active=navItems[0];
+  if(active==="Заявки"){try{await requestsPage(user,member);}catch{shell(user,member,empty("Ошибка загрузки","Проверьте Cloud Functions и доступ к staging."),teacher?navTeacher:["Группы","Заявки","Экзамены"]);}return;}
+  if(active==="Экзамены"&&member.role==="student"){try{await examPage(user,member);}catch{shell(user,member,empty("Ошибка загрузки","Проверьте Cloud Functions и доступ к staging."),["Группы","Заявки","Экзамены"]);}return;}
+  const navItems=teacher?navTeacher:["Группы","Заявки","Экзамены"]; if(!navItems.includes(active))active=navItems[0];
   const body=active==="Обзор"?`<section class="welcome"><div><p class="eyebrow light">DOU-TEST · 2.0</p><h2>Добро пожаловать, ${esc((member.displayName||"пользователь").split(" ")[0])}</h2><p>${teacher?"Управляйте группами и заявками учащихся.":"Выберите группу или проверьте статус своей заявки."}</p></div><div class="welcome-icon">✦</div></section><section class="cards"><article class="metric"><span>Активные группы</span><strong>—</strong><small>Откройте раздел «Группы»</small></article><article class="metric"><span>Заявки</span><strong>—</strong><small>Статус обновляется при открытии раздела</small></article><article class="metric"><span>Попытки</span><strong>—</strong><small>Экзамены будут подключены следующим этапом</small></article></section>`:empty("Раздел "+active,"Этот этап ещё не реализован.");
   shell(user,member,body,navItems);
 }
