@@ -58,7 +58,12 @@ export const createGroup = onCall(async (request) => {
 export const submitGroupRequest = onCall(async (request) => {
   const orgId = inputOrg(request.data);
   const uid = request.auth?.uid;
-  await requireMember(orgId, uid);
+  const student = await requireMember(orgId, uid);
+  if (student.role !== "student") throw new HttpsError("permission-denied", "Заявку может отправить учащийся.");
+  const reviewerTeacherUid = clean(request.data?.reviewerTeacherUid, 128);
+  const reviewer = await requireMember(orgId, reviewerTeacherUid);
+  if (reviewer.role !== "teacher" && reviewer.role !== "admin" && reviewer.role !== "owner")
+    throw new HttpsError("invalid-argument", "Выберите преподавателя для рассмотрения заявки.");
   const proposedName = clean(request.data?.proposedName);
   if (proposedName.length < 2) throw new HttpsError("invalid-argument", "Введите название группы.");
   const normalizedName = normalized(proposedName);
@@ -69,7 +74,7 @@ export const submitGroupRequest = onCall(async (request) => {
     throw new HttpsError("already-exists", "Заявка на эту группу уже отправлена.");
   const ref = db.collection(`orgs/${orgId}/groupRequests`).doc();
   await ref.create({
-    studentUid: uid, proposedName, normalizedName, status: "pending",
+    studentUid: uid, reviewerTeacherUid, proposedName, normalizedName, status: "pending",
     createdAt: FieldValue.serverTimestamp()
   });
   return { requestId: ref.id, status: "pending" };
@@ -87,6 +92,8 @@ export const decideGroupRequest = onCall(async (request) => {
   const reqSnap = await reqRef.get();
   if (!reqSnap.exists || reqSnap.data()?.status !== "pending") throw new HttpsError("failed-precondition", "Заявка уже обработана или не найдена.");
   const reqData = reqSnap.data()!;
+  if (member.role === "teacher" && reqData.reviewerTeacherUid !== request.auth!.uid)
+    throw new HttpsError("permission-denied", "Заявка направлена другому преподавателю.");
   let targetRef;
   let newGroupData: Record<string, unknown> | undefined;
   if (action === "approve") {
@@ -128,4 +135,33 @@ export const decideGroupRequest = onCall(async (request) => {
     });
   });
   return { status: action === "approve" ? "approved" : "rejected", groupId: targetRef?.id ?? null };
+});
+
+
+export const listGroups = onCall(async (request) => {
+  const orgId = inputOrg(request.data);
+  const uid = request.auth?.uid;
+  const member = await requireMember(orgId, uid);
+  const snap = await db.collection(`orgs/${orgId}/groups`).where("status", "==", "active").get();
+  return { groups: snap.docs
+    .filter((d) => member.role !== "teacher" || (d.data().teacherUids as string[] | undefined)?.includes(uid!) === true)
+    .map((d) => ({ groupId: d.id, name: d.data().name as string, teacherUids: d.data().teacherUids ?? [] })) };
+});
+
+export const listGroupRequests = onCall(async (request) => {
+  const orgId = inputOrg(request.data);
+  const uid = request.auth?.uid;
+  const member = await requireMember(orgId, uid);
+  const col = db.collection(`orgs/${orgId}/groupRequests`);
+  const query = member.role === "student"
+    ? col.where("studentUid", "==", uid)
+    : ["owner", "admin"].includes(String(member.role))
+      ? col.where("status", "==", "pending")
+      : col.where("reviewerTeacherUid", "==", uid).where("status", "==", "pending");
+  const snap = await query.limit(100).get();
+  return { requests: snap.docs.map((d) => ({
+    requestId: d.id, proposedName: d.data().proposedName,
+    status: d.data().status, studentUid: d.data().studentUid,
+    reviewerTeacherUid: d.data().reviewerTeacherUid
+  })) };
 });
