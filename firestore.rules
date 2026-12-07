@@ -1,0 +1,31 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function activeMember(orgId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/orgs/$(orgId)/members/$(request.auth.uid))
+        && get(/databases/$(database)/documents/orgs/$(orgId)/members/$(request.auth.uid)).data.status == 'active';
+    }
+    function roleIn(orgId, roles) {
+      return activeMember(orgId)
+        && get(/databases/$(database)/documents/orgs/$(orgId)/members/$(request.auth.uid)).data.role in roles;
+    }
+
+    match /orgs/{orgId}/members/{uid} {
+      allow get: if signedIn() && (request.auth.uid == uid || roleIn(orgId, ['owner', 'admin']));
+      allow list: if roleIn(orgId, ['owner', 'admin']);
+      allow write: if false; // membership/role assignment is server-admin only
+    }
+    match /orgs/{orgId}/groups/{groupId} {
+      allow read: if roleIn(orgId, ['owner', 'admin', 'teacher', 'student']);
+      allow write: if false; // group mutations will be mediated by trusted backend
+    }
+    match /orgs/{orgId}/{document=**} {
+      allow read, write: if false;
+    }
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
