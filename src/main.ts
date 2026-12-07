@@ -1,13 +1,13 @@
 import "./style.css";
 import * as XLSX from "xlsx";
-import { onAuthStateChanged, signInWithEmailAndPassword, signOut, type User } from "firebase/auth";
+import { onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendEmailVerification, signOut, type User } from "firebase/auth";
 import { doc, getDoc } from "firebase/firestore";
 import { getFunctions, httpsCallable } from "firebase/functions";
 import { auth, db, firebaseReady, firebaseSetupMessage, orgId, type Membership } from "./firebase";
 
 const root = document.querySelector<HTMLDivElement>("#app")!;
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]!));
-type Group = { groupId:string; name:string; teacherUids:string[] };
+type Group = { groupId:string; name:string; teacherUids:string[]; joined?:boolean };
 type RequestRow = { requestId:string; proposedName:string; status:string; studentUid:string };
 type Teacher = { uid:string; displayName:string; role:string };
 const functions = firebaseReady ? getFunctions() : undefined;
@@ -19,13 +19,25 @@ function renderSetup() {
   root.innerHTML = `<main class="setup"><div class="brand-mark">ДОУ</div><p class="eyebrow">ПЛАТФОРМА КОНТРОЛЯ ЗНАНИЙ · 2.0</p><h1>Подключите тестовую среду</h1><p class="muted">${esc(firebaseSetupMessage || "Firebase staging не настроен.")}</p><p class="notice">Production-конфигурация сюда не подключается. Создайте отдельный Firebase staging проект, задайте параметры локально в <code>.env.local</code> и примените правила из репозитория.</p><a href="./docs/TECHNICAL_SPEC_V2_RU.md">Техническое задание</a></main>`;
 }
 function renderLogin(error = "") {
-  root.innerHTML = `<main class="login"><div class="brand-mark">ДОУ</div><p class="eyebrow">ПЛАТФОРМА КОНТРОЛЯ ЗНАНИЙ · 2.0</p><h1>Вход</h1><p class="muted">Войдите через учётную запись Firebase Authentication учебного пространства.</p><form id="login"><label>Email<input name="email" type="email" autocomplete="username" required /></label><label>Пароль<input name="password" type="password" autocomplete="current-password" required /></label><button>Войти</button><p class="error" role="alert">${esc(error)}</p></form><p class="hint">Роль и доступ проверяются по членству в пространстве. Регистрация учащихся подключается отдельно.</p></main>`;
+  root.innerHTML = `<main class="login"><div class="brand-mark">ДОУ</div><p class="eyebrow">ПЛАТФОРМА КОНТРОЛЯ ЗНАНИЙ · 2.0</p><h1>Вход</h1><p class="muted">Войдите через учётную запись Firebase Authentication учебного пространства.</p><form id="login"><label>ФИО (для регистрации)<input name="displayName" autocomplete="name" /></label><label>Email<input name="email" type="email" autocomplete="username" required /></label><label>Пароль<input name="password" type="password" autocomplete="current-password" minlength="8" required /></label><div class="login-actions"><button>Войти</button><button type="button" class="secondary" id="signup">Создать аккаунт учащегося</button></div><p class="error" role="alert">${esc(error)}</p></form><p class="hint">Для регистрации подтвердите email. Если самостоятельная регистрация закрыта, попросите преподавателя импортировать адрес.</p></main>`;
   root.querySelector<HTMLFormElement>("#login")!.addEventListener("submit", async (event) => {
     event.preventDefault(); const form = new FormData(event.currentTarget as HTMLFormElement);
     const button = root.querySelector<HTMLButtonElement>("button")!; button.disabled = true; button.textContent = "Входим…";
     try { await signInWithEmailAndPassword(auth!, String(form.get("email")), String(form.get("password"))); }
     catch { renderLogin("Не удалось войти. Проверьте данные и доступ к staging."); }
   });
+  root.querySelector<HTMLButtonElement>("#signup")!.addEventListener("click",async()=>{
+    const form=root.querySelector<HTMLFormElement>("#login")!;
+    const data=new FormData(form);
+    const name=String(data.get("displayName")||"").trim(),email=String(data.get("email")||"").trim(),password=String(data.get("password")||"");
+    if(name.length<2||!email||password.length<8){renderLogin("Для регистрации заполните ФИО, email и пароль длиной не менее 8 символов.");return;}
+    try{const credential=await createUserWithEmailAndPassword(auth!,email,password);await sendEmailVerification(credential.user);await signOut(auth!);renderLogin("Аккаунт создан. Подтвердите email по ссылке из письма, затем войдите.");}
+    catch{renderLogin("Не удалось создать аккаунт. Проверьте email и доступность регистрации в Firebase.");}
+  });
+}
+function renderStudentOnboarding(user:User){
+  root.innerHTML=`<main class="login"><div class="brand-mark">ДОУ</div><p class="eyebrow">РЕГИСТРАЦИЯ УЧАЩЕГОСЯ</p><h1>Завершите регистрацию</h1><p class="muted">Email: ${esc(user.email??"")}. Подтверждение обязательно. Если вы уже есть в списке Excel, профиль будет связан автоматически.</p><form id="student-onboarding"><label>ФИО<input name="displayName" autocomplete="name" required minlength="2" /></label><button>Продолжить</button><p class="error" role="alert"></p></form><p class="hint">После регистрации выберите группу или отправьте преподавателю заявку на новую.</p></main>`;
+  root.querySelector<HTMLFormElement>("#student-onboarding")!.addEventListener("submit",async e=>{e.preventDefault();const displayName=String(new FormData(e.currentTarget as HTMLFormElement).get("displayName")||"");const button=root.querySelector<HTMLButtonElement>("button")!;button.disabled=true;button.textContent="Проверяем…";try{await call("registerStudent",{displayName});const snap=await getDoc(doc(db!,"orgs",orgId,"members",user.uid));await renderDashboard(user,snap.data() as Membership);}catch{const msg=root.querySelector<HTMLElement>(".error")!;msg.textContent="Не удалось зарегистрироваться. Подтвердите email или попросите преподавателя импортировать ваш адрес.";button.disabled=false;button.textContent="Повторить";}});
 }
 async function call<TIn extends object,TOut>(name:string,data:TIn):Promise<TOut>{
   const fn=httpsCallable<TIn,TOut>(functions!,name); return (await fn({...data,orgId} as TIn)).data;
@@ -44,6 +56,7 @@ async function groupsPage(user:User,member:Membership) {
   `<form id="request-group" class="inline-form"><label>Предложить группу<input name="proposedName" maxlength="120" required placeholder="Введите название" /></label><label>Преподаватель<select name="reviewerTeacherUid" required><option value="">Загрузка списка…</option></select></label><button>Отправить на согласование</button></form>`;
   const body=`<section class="panel"><div class="panel-head"><div><h2>${isTeacher?"Мои группы":"Доступные группы"}</h2><p class="muted">${isTeacher?"Группы, назначенные вашей роли.":"Выберите существующую либо отправьте предложение преподавателю."}</p></div></div>${form}<div class="group-list">${groups.length?groups.map(g=>`<article class="group-row"><span class="group-symbol">Г</span><div><strong>${esc(g.name)}</strong><small>Активная группа</small></div><span class="badge">${esc(g.groupId.slice(0,7))}</span></article>`).join(""):`<div class="empty"><strong>Активных групп пока нет</strong><span>Создайте группу или отправьте заявку преподавателю.</span></div>`}</div></section>`;
   shell(user,member,body,isTeacher?navTeacher:["Группы","Заявки"]);
+  if(!isTeacher)root.querySelectorAll<HTMLButtonElement>("[data-join-group]").forEach(b=>b.addEventListener("click",async()=>{try{await call("joinGroup",{groupId:b.dataset.joinGroup});notice="Вы присоединились к группе.";void renderDashboard(user,member);}catch{notice="Не удалось выбрать группу.";void renderDashboard(user,member);}}));
   if(isTeacher) root.querySelector<HTMLFormElement>("#create-group")?.addEventListener("submit",async e=>{e.preventDefault();const name=String(new FormData(e.currentTarget as HTMLFormElement).get("name")||"");try{await call("createGroup",{name});notice="Группа создана.";void renderDashboard(user,member);}catch{notice="Не удалось создать группу. Возможно, такая уже есть.";void renderDashboard(user,member);}});
   else {
     try{const {teachers}=await call<{},{teachers:Teacher[]}>("listTeachers",{});const sel=root.querySelector<HTMLSelectElement>('[name="reviewerTeacherUid"]');if(sel)sel.innerHTML='<option value="">Выберите преподавателя</option>'+teachers.map(t=>`<option value="${esc(t.uid)}">${esc(t.displayName)} · ${esc(t.role)}</option>`).join("");}catch{}
@@ -193,4 +206,4 @@ async function renderDashboard(user:User,member:Membership) {
   shell(user,member,body,navItems);
 }
 if(!firebaseReady||!auth||!db)renderSetup();
-else onAuthStateChanged(auth,async user=>{if(!user){active="Обзор";renderLogin();return;}try{const snap=await getDoc(doc(db!,"orgs",orgId,"members",user.uid));if(!snap.exists()){await renderDashboard(user,{role:"student",status:"suspended"});return;}await renderDashboard(user,snap.data() as Membership);}catch{renderLogin("Не удалось проверить членство в учебном пространстве.");}});
+else onAuthStateChanged(auth,async user=>{if(!user){active="Обзор";renderLogin();return;}try{const snap=await getDoc(doc(db!,"orgs",orgId,"members",user.uid));if(!snap.exists()){renderStudentOnboarding(user);return;}await renderDashboard(user,snap.data() as Membership);}catch{renderLogin("Не удалось проверить членство в учебном пространстве.");}});
