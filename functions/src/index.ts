@@ -277,7 +277,6 @@ export const submitAttempt = onCall(async (request) => {
     const policy=e.data()?.settings?.attemptPolicy ?? {selection:"best"};
     const grade=scoreAnswers(a.data()?.questionSnapshot as Question[],answers as Record<string,unknown>);
     const submittedAt=FieldValue.serverTimestamp();
-    tx.update(attemptRef,{answers,score:grade.score,maxScore:grade.maxScore,questionResults:grade.details,status:"submitted",submittedAt});
     let counted=false;
     if(policy.selection!=="teacher_selected"){
       const all=await tx.get(db.collection(`orgs/${orgId}/exams/${examId}/attempts`).where("studentUid","==",uid).where("status","==","submitted"));
@@ -291,6 +290,7 @@ export const submitAttempt = onCall(async (request) => {
       for(const c of candidates){const selected=c.ref.id===chosen.ref.id;tx.update(c.ref,{counted:selected});}
       counted=chosen.ref.id===attemptId;
     }
+    tx.update(attemptRef,{answers,score:grade.score,maxScore:grade.maxScore,questionResults:grade.details,status:"submitted",submittedAt});
     return {attemptId,attemptNo:a.data()?.attemptNo,score:grade.score,maxScore:grade.maxScore,counted};
   });
   return response;
@@ -376,11 +376,16 @@ export const publishExam = onCall(async(request)=>{
 export const listExams = onCall(async(request)=>{
   const orgId=inputOrg(request.data),uid=request.auth?.uid;
   const member=await requireMember(orgId,uid);
+  let allowedGroups:string[]|null=null;
+  if(member.role==="student"){
+    const profile=await db.doc(`orgs/${orgId}/students/${uid}`).get();
+    allowedGroups=(profile.data()?.groupIds as string[]|undefined)??[];
+  } else if(member.role==="teacher"){
+    const groupSnap=await db.collection(`orgs/${orgId}/groups`).where("teacherUids","array-contains",uid).get();
+    allowedGroups=groupSnap.docs.map(d=>d.id);
+  }
   const snap=await db.collection(`orgs/${orgId}/exams`).where("status","==","published").get();
-  const exams=snap.docs.filter(d=>{
-    const x=d.data();
-    if(member.role==="student")return Array.isArray(x.groupIds)&&x.groupIds.some((id:string)=>request.data?.studentGroupIds?.includes(id));
-    return member.role==="teacher"?(x.createdBy===uid||x.groupIds?.some((id:string)=>x.teacherUids?.includes(uid))):true;
-  }).map(d=>({examId:d.id,title:d.data().title,groupIds:d.data().groupIds,attemptPolicy:d.data().settings?.attemptPolicy}));
+  const exams=snap.docs.filter(d=>allowedGroups===null||d.data().groupIds?.some((id:string)=>allowedGroups!.includes(id)))
+    .map(d=>({examId:d.id,title:d.data().title,groupIds:d.data().groupIds,attemptPolicy:d.data().settings?.attemptPolicy}));
   return {exams};
 });
