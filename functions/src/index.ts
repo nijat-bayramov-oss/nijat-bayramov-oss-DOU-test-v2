@@ -304,24 +304,26 @@ export const selectCountedAttempt = onCall(async (request) => {
   const examId=clean(request.data?.examId,120),studentUid=clean(request.data?.studentUid,128),attemptId=clean(request.data?.attemptId,120);
   if(!examId||!studentUid||!attemptId)throw new HttpsError("invalid-argument","Укажите учащегося и попытку.");
   const examRef=db.doc(`orgs/${orgId}/exams/${examId}`);
-  const examSnap=await examRef.get();
-  if(!examSnap.exists||examSnap.data()?.settings?.attemptPolicy?.selection!=="teacher_selected")
-    throw new HttpsError("failed-precondition","Для этого экзамена не включён выбор преподавателя.");
   const attempts=db.collection(`orgs/${orgId}/exams/${examId}/attempts`);
   const candidateRef=attempts.doc(attemptId);
   const candidate=await candidateRef.get();
   if(!candidate.exists||candidate.data()?.studentUid!==studentUid||candidate.data()?.status!=="submitted")
     throw new HttpsError("not-found","Завершённая попытка не найдена.");
-  const groupId=String(candidate.data()?.groupIdAtStart);
-  await requireGroupScope(orgId,groupId,request.auth!.uid,String(member.role));
-  const all=await attempts.where("studentUid","==",studentUid).where("status","==","submitted").get();
-  const batch=db.batch();
-  all.docs.forEach(d=>batch.update(d.ref,{counted:d.id===attemptId}));
-  batch.set(db.collection(`orgs/${orgId}/audit`).doc(),{
-    actorUid:request.auth!.uid,action:"attempt.counted-selected",entityType:"attempt",
-    entityId:attemptId,timestamp:FieldValue.serverTimestamp()
+  await requireGroupScope(orgId,String(candidate.data()?.groupIdAtStart),request.auth!.uid,String(member.role));
+  await db.runTransaction(async tx=>{
+    const [examSnap,current,all]=await Promise.all([
+      tx.get(examRef),tx.get(candidateRef),tx.get(attempts.where("studentUid","==",studentUid).where("status","==","submitted"))
+    ]);
+    if(!examSnap.exists||examSnap.data()?.settings?.attemptPolicy?.selection!=="teacher_selected")
+      throw new HttpsError("failed-precondition","Для этого экзамена не включён выбор преподавателя.");
+    if(!current.exists||current.data()?.studentUid!==studentUid||current.data()?.status!=="submitted")
+      throw new HttpsError("not-found","Завершённая попытка не найдена.");
+    all.docs.forEach(d=>tx.update(d.ref,{counted:d.id===attemptId}));
+    tx.create(db.collection(`orgs/${orgId}/audit`).doc(),{
+      actorUid:request.auth!.uid,action:"attempt.counted-selected",entityType:"attempt",
+      entityId:attemptId,timestamp:FieldValue.serverTimestamp()
+    });
   });
-  await batch.commit();
   return {attemptId,counted:true};
 });
 
@@ -444,7 +446,7 @@ export const getAnalytics = onCall(async(request)=>{
   const median=scores.length?(scores.length%2?scores[(scores.length-1)/2]:(scores[scores.length/2-1]+scores[scores.length/2])/2):0;
   const passRatio=Math.max(0,Math.min(1,Number(exam.settings?.passRatio??0.6)));
   const passed=attempts.filter((a:any)=>Number(a.maxScore)>0&&Number(a.score)/Number(a.maxScore)>=passRatio).length;
-  const base={examId,title:exam.title,scope,attempts:attempts.length,students:new Set(attempts.map((a:any)=>a.studentUid)).size,
+  const base={examId,title:exam.title,scope,selection:exam.settings?.attemptPolicy?.selection??"best",attempts:attempts.length,students:new Set(attempts.map((a:any)=>a.studentUid)).size,
     averageScore:Number(avg.toFixed(2)),medianScore:Number(median.toFixed(2)),passRate:attempts.length?Number((passed/attempts.length*100).toFixed(1)):0,
     truncated:snapshot.size===1000};
   if(scope==="student"){
@@ -624,4 +626,23 @@ export const assignGroupTeachers = onCall(async(request)=>{
     });
   });
   return {groupId,teacherUids};
+});
+
+
+export const listExamQuestions = onCall(async(request)=>{
+  const orgId=inputOrg(request.data),uid=request.auth?.uid;
+  const member=await requireTeacher(orgId,uid);
+  const examId=clean(request.data?.examId,120);
+  const examRef=db.doc(`orgs/${orgId}/exams/${examId}`);
+  const exam=await examRef.get();
+  if(!exam.exists||exam.data()?.status!=="published")throw new HttpsError("not-found","Экзамен не найден.");
+  if(member.role==="teacher"){
+    const groupIds=exam.data()?.groupIds as string[]|undefined;
+    if(!groupIds?.length)throw new HttpsError("permission-denied","У экзамена нет назначенных групп.");
+    let allowed=false;for(const groupId of groupIds){try{await requireGroupScope(orgId,groupId,uid!,String(member.role));allowed=true;break;}catch{}}
+    if(!allowed)throw new HttpsError("permission-denied","Экзамен не назначен вашим группам.");
+  }
+  const revision=await examRef.collection("revisions").doc(String(exam.data()?.currentRevisionId)).get();
+  const questions=(revision.data()?.questionSnapshot??[]) as Question[];
+  return {questions:questions.map(q=>({id:String(q.id),prompt:q.question??"",type:q.type,points:q.points??1}))};
 });
