@@ -143,9 +143,11 @@ export const listGroups = onCall(async (request) => {
   const uid = request.auth?.uid;
   const member = await requireMember(orgId, uid);
   const snap = await db.collection(`orgs/${orgId}/groups`).where("status", "==", "active").get();
+  const profile=member.role==="student"?await db.doc(`orgs/${orgId}/students/${uid}`).get():null;
+  const joinedIds=(profile?.data()?.groupIds as string[]|undefined)??[];
   return { groups: snap.docs
     .filter((d) => member.role !== "teacher" || (d.data().teacherUids as string[] | undefined)?.includes(uid!) === true)
-    .map((d) => ({ groupId: d.id, name: d.data().name as string, teacherUids: d.data().teacherUids ?? [], joined: member.role === "student" && ((d.data().memberUids as string[]|undefined)?.includes(uid!) ?? false) })) };
+    .map((d) => ({ groupId: d.id, name: d.data().name as string, teacherUids: d.data().teacherUids ?? [], joined: joinedIds.includes(d.id) })) };
 });
 
 export const listGroupRequests = onCall(async (request) => {
@@ -538,7 +540,7 @@ export const registerStudent = onCall(async(request)=>{
   const profileRef=db.doc(`orgs/${orgId}/students/${uid}`);
   const memberRef=db.doc(`orgs/${orgId}/members/${uid}`);
   const displayName=clean(request.data?.displayName,120);
-  const groupIds=importedRef?(await importedRef.get()).data()?.groupIds as string[]|undefined:[];
+  const groupIds=importedRef&&importedUid!==uid?(await importedRef.get()).data()?.groupIds as string[]|undefined:[];
   if(importedUid&&importedUid!==uid&&(groupIds?.length??0)>20)throw new HttpsError("resource-exhausted","Обратитесь к преподавателю: у профиля слишком много групп для автоматической привязки.");
   if(!importedUid&&orgSnap.data()?.settings?.allowSelfRegistration!==true)
     throw new HttpsError("permission-denied","Самостоятельная регистрация отключена. Попросите преподавателя импортировать ваш email.");
@@ -582,7 +584,7 @@ export const joinGroup = onCall(async(request)=>{
     if(!g.exists||g.data()?.status!=="active")throw new HttpsError("not-found","Активная группа не найдена.");
     tx.set(memberRef,{status:"active",joinedAt:FieldValue.serverTimestamp(),source:"self"},{merge:true});
     tx.set(profileRef,{groupIds:FieldValue.arrayUnion(groupId),updatedAt:FieldValue.serverTimestamp()},{merge:true});
-    tx.update(groupRef,{memberUids:FieldValue.arrayUnion(uid)});
+
   });
   return {groupId,joined:true};
 });
