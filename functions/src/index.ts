@@ -547,9 +547,12 @@ export const registerStudent = onCall(async(request)=>{
   const groupRefs=(groupIds??[]).map(id=>db.doc(`orgs/${orgId}/groups/${id}/members/${importedUid}`));
   const newGroupRefs=(groupIds??[]).map(id=>db.doc(`orgs/${orgId}/groups/${id}/members/${uid}`));
   await db.runTransaction(async tx=>{
-    const [memberSnap,profileSnap,oldProfile,...oldMemberships]=await Promise.all([
-      tx.get(memberRef),tx.get(profileRef),importedRef?tx.get(importedRef):Promise.resolve(null),...groupRefs.map(ref=>tx.get(ref))
+    const [memberSnap,profileSnap,identityCurrent,oldProfile,...oldMemberships]=await Promise.all([
+      tx.get(memberRef),tx.get(profileRef),tx.get(identityRef),importedRef?tx.get(importedRef):Promise.resolve(null),...groupRefs.map(ref=>tx.get(ref))
     ]);
+    const currentIdentityUid=identityCurrent.exists?clean(identityCurrent.data()?.studentUid,128):"";
+    if(currentIdentityUid&&importedUid&&currentIdentityUid!==importedUid&&currentIdentityUid!==uid)
+      throw new HttpsError("already-exists","Этот email уже связан с другим профилем.");
     if(memberSnap.exists){
       if(memberSnap.data()?.role==="student"&&memberSnap.data()?.status==="active")return;
       throw new HttpsError("permission-denied","Эта учётная запись уже имеет другую роль.");
@@ -559,7 +562,7 @@ export const registerStudent = onCall(async(request)=>{
     tx.set(profileRef,{displayName:name,email,status:"active",groupIds:oldProfile?.data()?.groupIds??[],
       createdAt:oldProfile?.data()?.createdAt??FieldValue.serverTimestamp(),updatedAt:FieldValue.serverTimestamp()},{merge:true});
     tx.create(memberRef,{role:"student",status:"active",displayName:name,createdAt:FieldValue.serverTimestamp()});
-    if(identitySnap.exists)tx.update(identityRef,{studentUid:uid,linkedAt:FieldValue.serverTimestamp()});
+    tx.set(identityRef,{studentUid:uid,linkedAt:FieldValue.serverTimestamp()},{merge:true});
     for(let i=0;i<(oldMemberships.length);i++){
       const old=oldMemberships[i]; if(old?.exists){
         tx.set(newGroupRefs[i],{...old.data(),status:"active",joinedAt:FieldValue.serverTimestamp()},{merge:true});
