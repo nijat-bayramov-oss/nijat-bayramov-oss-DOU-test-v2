@@ -333,10 +333,17 @@ function validateQuestionSet(input: unknown): Question[] {
     const q=item as Question;
     if(!q||!allowedQuestionTypes.has(q.type)||!String(q.question??"").trim()||!Number.isFinite(Number(q.points??1)))
       throw new HttpsError("invalid-argument",`Некорректное задание №${index+1}.`);
-    if(q.type==="single"&&!Number.isInteger(q.correct))throw new HttpsError("invalid-argument",`Укажите правильный ответ в задании №${index+1}.`);
-    if(["multiple","case"].includes(q.type)&&(!Array.isArray(q.correct)||q.correct.length<1))throw new HttpsError("invalid-argument",`Укажите правильные ответы в задании №${index+1}.`);
+    if(["single","multiple","case"].includes(q.type)){
+      if(!Array.isArray(q.options)||q.options.length<2||q.options.length>30||q.options.some(x=>typeof x!=="string"||!x.trim()))
+        throw new HttpsError("invalid-argument",`Проверьте варианты ответа в задании №${index+1}.`);
+      const keys=Array.isArray(q.correct)?q.correct:[q.correct];
+      if(!keys.length||keys.some(x=>!Number.isInteger(x)||Number(x)<0||Number(x)>=q.options.length)||new Set(keys).size!==keys.length||(q.type==="single"&&keys.length!==1))
+        throw new HttpsError("invalid-argument",`Проверьте правильные ответы в задании №${index+1}.`);
+      q.correct=q.type==="single"?Number(keys[0]):keys.map(Number);
+    }
     if(q.type==="input"&&(!Array.isArray(q.correctValues)||!q.correctValues.length))throw new HttpsError("invalid-argument",`Укажите правильное значение в задании №${index+1}.`);
-    if(q.type==="matching"&&(!Array.isArray(q.pairs)||q.pairs.length<2))throw new HttpsError("invalid-argument",`Проверьте пары в задании №${index+1}.`);
+    if(q.type==="matching"&&(!Array.isArray(q.pairs)||q.pairs.length<2||q.pairs.length>30||q.pairs.some(p=>!String(p.left??"").trim()||!String(p.right??"").trim())))
+      throw new HttpsError("invalid-argument",`Проверьте пары в задании №${index+1}.`);
     return {...q,id:String(q.id??index+1),points:Math.max(0,Math.min(100,Number(q.points)||1))};
   });
 }
