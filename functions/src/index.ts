@@ -209,7 +209,7 @@ function scoreAnswers(questions: Question[], answers: Record<string, unknown>) {
       correct = (q.pairs ?? []).length > 0 && (q.pairs ?? []).every((p,i)=>got[String(i)]===p.right);
     }
     if (correct) score += points;
-    details.push({questionId:String(q.id),correct,points:correct?points:0});
+    details.push({questionId:String(q.id),correct,points:correct?points:0,answer:answer ?? null});
   }
   return {score,maxScore,details};
 }
@@ -388,4 +388,78 @@ export const listExams = onCall(async(request)=>{
   const exams=snap.docs.filter(d=>allowedGroups===null||d.data().groupIds?.some((id:string)=>allowedGroups!.includes(id)))
     .map(d=>({examId:d.id,title:d.data().title,groupIds:d.data().groupIds,attemptPolicy:d.data().settings?.attemptPolicy}));
   return {exams};
+});
+
+
+export const getAnalytics = onCall(async(request)=>{
+  const orgId=inputOrg(request.data),uid=request.auth?.uid;
+  const member=await requireMember(orgId,uid);
+  const scope=clean(request.data?.scope,20);
+  if(!["overall","group","student","question"].includes(scope))throw new HttpsError("invalid-argument","Некорректный срез аналитики.");
+  const examId=clean(request.data?.examId,120);
+  if(!examId)throw new HttpsError("invalid-argument","Выберите экзамен.");
+  const examRef=db.doc(`orgs/${orgId}/exams/${examId}`),examSnap=await examRef.get();
+  if(!examSnap.exists)throw new HttpsError("not-found","Экзамен не найден.");
+  const exam=examSnap.data()!;
+  let groupId=clean(request.data?.groupId,120),studentUid=clean(request.data?.studentUid,128);
+  if(member.role==="student"){
+    if(scope!=="student")throw new HttpsError("permission-denied","Учащийся может видеть только собственные результаты.");
+    studentUid=uid!;
+  } else if(member.role==="teacher"){
+    if(scope==="overall")throw new HttpsError("permission-denied","Общая аналитика доступна администратору.");
+    if(scope==="group"||scope==="student"||scope==="question"){
+      if(!groupId)throw new HttpsError("invalid-argument","Выберите группу.");
+      await requireGroupScope(orgId,groupId,uid!,String(member.role));
+    }
+  } else if(!["owner","admin"].includes(String(member.role))){
+    throw new HttpsError("permission-denied","Недостаточно прав.");
+  }
+  if(scope==="student"&&!studentUid)throw new HttpsError("invalid-argument","Не указан учащийся.");
+  if(scope==="question"&&!clean(request.data?.questionId,120))throw new HttpsError("invalid-argument","Не указан вопрос.");
+
+  let allowedGroups:string[]|null=null;
+  if(scope==="group")allowedGroups=[groupId];
+  if(scope==="student"&&member.role==="student"){
+    const p=await db.doc(`orgs/${orgId}/students/${studentUid}`).get();
+    allowedGroups=(p.data()?.groupIds as string[]|undefined)??[];
+  }
+  const query=db.collection(`orgs/${orgId}/exams/${examId}/attempts`).where("status","==","submitted").limit(1000);
+  const snapshot=await query.get();
+  let attempts=snapshot.docs.map(d=>({id:d.id,...d.data()}))
+    .filter((a:any)=>a.counted===true);
+  if(scope==="student")attempts=attempts.filter((a:any)=>a.studentUid===studentUid);
+  if(allowedGroups)attempts=attempts.filter((a:any)=>allowedGroups!.includes(a.groupIdAtStart));
+  if(groupId&&scope==="question")attempts=attempts.filter((a:any)=>a.groupIdAtStart===groupId);
+  const scores=attempts.map((a:any)=>Number(a.score)||0).sort((a,b)=>a-b);
+  const avg=scores.length?scores.reduce((a,b)=>a+b,0)/scores.length:0;
+  const median=scores.length?(scores.length%2?scores[(scores.length-1)/2]:(scores[scores.length/2-1]+scores[scores.length/2])/2):0;
+  const passRatio=Math.max(0,Math.min(1,Number(exam.settings?.passRatio??0.6)));
+  const passed=attempts.filter((a:any)=>Number(a.maxScore)>0&&Number(a.score)/Number(a.maxScore)>=passRatio).length;
+  const base={examId,title:exam.title,scope,attempts:attempts.length,students:new Set(attempts.map((a:any)=>a.studentUid)).size,
+    averageScore:Number(avg.toFixed(2)),medianScore:Number(median.toFixed(2)),passRate:attempts.length?Number((passed/attempts.length*100).toFixed(1)):0,
+    truncated:snapshot.size===1000};
+  if(scope==="student"){
+    return {...base,history:attempts.sort((a:any,b:any)=>Number(a.attemptNo)-Number(b.attemptNo)).map((a:any)=>({
+      attemptId:a.id,attemptNo:a.attemptNo,score:a.score,maxScore:a.maxScore,counted:a.counted,
+      submittedAt:a.submittedAt?.toDate?.().toISOString?.()??null,questionResults:a.questionResults??[]
+    }))};
+  }
+  if(scope==="question"){
+    const questionId=clean(request.data?.questionId,120);
+    const question=(attempts.flatMap((a:any)=>a.questionSnapshot??[]).find((q:any)=>String(q.id)===questionId)) as Question|undefined;
+    const answers=attempts.flatMap((a:any)=>(a.questionResults??[]).filter((q:any)=>String(q.questionId)===questionId));
+    const distribution=new Map<string,number>();
+    for(const row of answers){const key=JSON.stringify(row.answer);distribution.set(key,(distribution.get(key)??0)+1);}
+    return {...base,question:question?{id:questionId,prompt:question.question,type:question.type}:null,
+      questionAttempts:answers.length,correct:answers.filter((a:any)=>a.correct).length,
+      correctRate:answers.length?Number((answers.filter((a:any)=>a.correct).length/answers.length*100).toFixed(1)):0,
+      responseDistribution:[...distribution].map(([answer,count])=>({answer:JSON.parse(answer),count}))};
+  }
+  if(scope==="group"){
+    return {...base,studentsList:[...new Set(attempts.map((a:any)=>a.studentUid))].map(studentUid=>({
+      studentUid,attempts:attempts.filter((a:any)=>a.studentUid===studentUid).length,
+      bestScore:Math.max(...attempts.filter((a:any)=>a.studentUid===studentUid).map((a:any)=>Number(a.score)||0))
+    }))};
+  }
+  return base;
 });
