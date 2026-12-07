@@ -175,3 +175,148 @@ export const listTeachers = onCall(async (request) => {
     .filter((d) => ["owner", "admin", "teacher"].includes(String(d.data().role)))
     .map((d) => ({ uid: d.id, displayName: clean(d.data().displayName, 100) || d.id, role: d.data().role })) };
 });
+
+
+import { createHash } from "node:crypto";
+
+type Question = {
+  id: string | number; type: string; points?: number; question?: string;
+  options?: string[]; pairs?: Array<{left:string;right:string}>;
+  correct?: number | number[]; correctValues?: string[]; explanation?: string;
+};
+function hashKey(value: string) { return createHash("sha256").update(value).digest("hex"); }
+function safeQuestion(q: Question) {
+  return { id: q.id, type: q.type, points: q.points ?? 1, question: q.question ?? "",
+    ...(q.options ? { options: q.options } : {}), ...(q.pairs ? { pairs: q.pairs.map(p=>({left:p.left,right:""})) } : {}) };
+}
+function scoreAnswers(questions: Question[], answers: Record<string, unknown>) {
+  let score = 0, maxScore = 0;
+  const details: Array<{questionId:string;correct:boolean;points:number}> = [];
+  for (const q of questions) {
+    const points = Math.max(0, Math.min(100, Number(q.points) || 1)); maxScore += points;
+    const answer = answers[String(q.id)];
+    let correct = false;
+    if (q.type === "single") correct = Number(answer) === Number(q.correct);
+    else if (q.type === "multiple" || q.type === "case") {
+      const got = Array.isArray(answer) ? [...new Set(answer.map(Number))].sort((a,b)=>a-b) : [];
+      const key = Array.isArray(q.correct) ? [...new Set(q.correct.map(Number))].sort((a,b)=>a-b) : [];
+      correct = got.length === key.length && got.every((v,i)=>v===key[i]);
+    } else if (q.type === "input") {
+      const got = String(answer ?? "").trim().normalize("NFKC").toLocaleLowerCase("ru-RU");
+      correct = (q.correctValues ?? []).some(v=>v.trim().normalize("NFKC").toLocaleLowerCase("ru-RU")===got);
+    } else if (q.type === "matching") {
+      const got = answer && typeof answer === "object" ? answer as Record<string,string> : {};
+      correct = (q.pairs ?? []).length > 0 && (q.pairs ?? []).every((p,i)=>got[String(i)]===p.right);
+    }
+    if (correct) score += points;
+    details.push({questionId:String(q.id),correct,points:correct?points:0});
+  }
+  return {score,maxScore,details};
+}
+
+export const startAttempt = onCall(async (request) => {
+  const orgId = inputOrg(request.data), uid = request.auth?.uid;
+  const member = await requireMember(orgId, uid);
+  if (member.role !== "student") throw new HttpsError("permission-denied", "Попытку может начать учащийся.");
+  const examId = clean(request.data?.examId, 120), groupId = clean(request.data?.groupId, 120);
+  const idempotencyKey = clean(request.data?.idempotencyKey, 120);
+  if (!examId || !groupId || idempotencyKey.length < 12) throw new HttpsError("invalid-argument", "Не хватает данных для начала попытки.");
+  const membershipRef = db.doc(`orgs/${orgId}/groups/${groupId}/members/${uid}`);
+  const examRef = db.doc(`orgs/${orgId}/exams/${examId}`);
+  const counterRef = db.doc(`orgs/${orgId}/exams/${examId}/attemptCounters/${uid}`);
+  const attemptId = hashKey(`${uid}:${idempotencyKey}`).slice(0, 40);
+  const attemptRef = db.doc(`orgs/${orgId}/exams/${examId}/attempts/${attemptId}`);
+  const result = await db.runTransaction(async tx => {
+    const [existing,groupSnap,examSnap,counterSnap] = await Promise.all([
+      tx.get(attemptRef),tx.get(membershipRef),tx.get(examRef),tx.get(counterRef)
+    ]);
+    if (existing.exists) return { attemptId, attemptNo: existing.data()?.attemptNo as number, questions: existing.data()?.safeQuestions ?? [] };
+    if (!groupSnap.exists || groupSnap.data()?.status!=="active") throw new HttpsError("permission-denied","Учащийся не состоит в выбранной группе.");
+    if (!examSnap.exists || examSnap.data()?.status!=="published") throw new HttpsError("failed-precondition","Экзамен сейчас недоступен.");
+    const exam=examSnap.data()!, policy=exam.settings?.attemptPolicy ?? {allowed:true,maxAttempts:1,selection:"best"};
+    const now=Date.now();
+    if (policy.allowed===false || (policy.windowStart && now < Date.parse(policy.windowStart)) || (policy.windowEnd && now > Date.parse(policy.windowEnd)))
+      throw new HttpsError("failed-precondition","Сейчас нельзя начать попытку.");
+    const attemptNo=Number(counterSnap.data()?.count ?? 0)+1;
+    if (Number.isFinite(policy.maxAttempts) && policy.maxAttempts !== null && attemptNo > Number(policy.maxAttempts))
+      throw new HttpsError("resource-exhausted","Лимит попыток исчерпан.");
+    const revisionId=clean(exam.currentRevisionId,120);
+    const revSnap=await tx.get(db.doc(`orgs/${orgId}/exams/${examId}/revisions/${revisionId}`));
+    if (!revSnap.exists) throw new HttpsError("failed-precondition","Не найдена опубликованная версия экзамена.");
+    const questions=(revSnap.data()?.questionSnapshot ?? []) as Question[];
+    if (!questions.length) throw new HttpsError("failed-precondition","В экзамене нет заданий.");
+    const safeQuestions=questions.map(safeQuestion);
+    tx.create(attemptRef,{
+      studentUid:uid,groupIdAtStart:groupId,attemptNo,status:"in_progress",
+      startedAt:FieldValue.serverTimestamp(),examRevisionId:revisionId,
+      answers:null,score:null,maxScore:null,counted:false,idempotencyKey,
+      questionSnapshot:questions,safeQuestions
+    });
+    tx.set(counterRef,{count:attemptNo,updatedAt:FieldValue.serverTimestamp()},{merge:true});
+    return {attemptId,attemptNo,questions:safeQuestions};
+  });
+  return result;
+});
+
+export const submitAttempt = onCall(async (request) => {
+  const orgId=inputOrg(request.data),uid=request.auth?.uid;
+  await requireMember(orgId,uid);
+  const examId=clean(request.data?.examId,120),attemptId=clean(request.data?.attemptId,120);
+  const answers=request.data?.answers;
+  if(!examId||!attemptId||!answers||typeof answers!=="object"||Array.isArray(answers))
+    throw new HttpsError("invalid-argument","Некорректная отправка ответов.");
+  const attemptRef=db.doc(`orgs/${orgId}/exams/${examId}/attempts/${attemptId}`);
+  const examRef=db.doc(`orgs/${orgId}/exams/${examId}`);
+  const response=await db.runTransaction(async tx=>{
+    const [a,e]=await Promise.all([tx.get(attemptRef),tx.get(examRef)]);
+    if(!a.exists||a.data()?.studentUid!==uid)throw new HttpsError("not-found","Попытка не найдена.");
+    if(a.data()?.status==="submitted")return {attemptId,attemptNo:a.data()?.attemptNo,score:a.data()?.score,maxScore:a.data()?.maxScore,counted:a.data()?.counted};
+    if(a.data()?.status!=="in_progress")throw new HttpsError("failed-precondition","Попытка закрыта.");
+    const policy=e.data()?.settings?.attemptPolicy ?? {selection:"best"};
+    const grade=scoreAnswers(a.data()?.questionSnapshot as Question[],answers as Record<string,unknown>);
+    const submittedAt=FieldValue.serverTimestamp();
+    tx.update(attemptRef,{answers,score:grade.score,maxScore:grade.maxScore,questionResults:grade.details,status:"submitted",submittedAt});
+    let counted=false;
+    if(policy.selection!=="teacher_selected"){
+      const all=await tx.get(db.collection(`orgs/${orgId}/exams/${examId}/attempts`).where("studentUid","==",uid).where("status","==","submitted"));
+      const candidates=all.docs.filter(d=>d.id!==attemptId).map(d=>({ref:d.ref,data:d.data()}));
+      candidates.push({ref:attemptRef,data:{score:grade.score,attemptNo:a.data()?.attemptNo,submittedAt:Date.now()}});
+      const chosen=policy.selection==="first"
+        ? candidates.sort((x,y)=>Number(x.data.attemptNo)-Number(y.data.attemptNo))[0]
+        : policy.selection==="latest"
+          ? candidates.sort((x,y)=>Number(y.data.attemptNo)-Number(x.data.attemptNo))[0]
+          : candidates.sort((x,y)=>Number(y.data.score)-Number(x.data.score)||Number(y.data.attemptNo)-Number(x.data.attemptNo))[0];
+      for(const c of candidates){const selected=c.ref.id===chosen.ref.id;tx.update(c.ref,{counted:selected});}
+      counted=chosen.ref.id===attemptId;
+    }
+    return {attemptId,attemptNo:a.data()?.attemptNo,score:grade.score,maxScore:grade.maxScore,counted};
+  });
+  return response;
+});
+
+export const selectCountedAttempt = onCall(async (request) => {
+  const orgId=inputOrg(request.data);
+  const member=await requireTeacher(orgId,request.auth?.uid);
+  const examId=clean(request.data?.examId,120),studentUid=clean(request.data?.studentUid,128),attemptId=clean(request.data?.attemptId,120);
+  if(!examId||!studentUid||!attemptId)throw new HttpsError("invalid-argument","Укажите учащегося и попытку.");
+  const examRef=db.doc(`orgs/${orgId}/exams/${examId}`);
+  const examSnap=await examRef.get();
+  if(!examSnap.exists||examSnap.data()?.settings?.attemptPolicy?.selection!=="teacher_selected")
+    throw new HttpsError("failed-precondition","Для этого экзамена не включён выбор преподавателя.");
+  const attempts=db.collection(`orgs/${orgId}/exams/${examId}/attempts`);
+  const candidateRef=attempts.doc(attemptId);
+  const candidate=await candidateRef.get();
+  if(!candidate.exists||candidate.data()?.studentUid!==studentUid||candidate.data()?.status!=="submitted")
+    throw new HttpsError("not-found","Завершённая попытка не найдена.");
+  const groupId=String(candidate.data()?.groupIdAtStart);
+  await requireGroupScope(orgId,groupId,request.auth!.uid,String(member.role));
+  const all=await attempts.where("studentUid","==",studentUid).where("status","==","submitted").get();
+  const batch=db.batch();
+  all.docs.forEach(d=>batch.update(d.ref,{counted:d.id===attemptId}));
+  batch.set(db.collection(`orgs/${orgId}/audit`).doc(),{
+    actorUid:request.auth!.uid,action:"attempt.counted-selected",entityType:"attempt",
+    entityId:attemptId,timestamp:FieldValue.serverTimestamp()
+  });
+  await batch.commit();
+  return {attemptId,counted:true};
+});
