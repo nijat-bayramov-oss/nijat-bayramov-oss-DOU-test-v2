@@ -486,15 +486,15 @@ export const importStudents = onCall(async(request)=>{
     if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){report.push({row:i+2,status:"error",message:"Некорректный email."});errors++;continue;}
     if(!email&&!externalId){report.push({row:i+2,status:"error",message:"Укажите email или внешний ID для защиты от дублей."});errors++;continue;}
     if(groupId){try{await requireGroupScope(orgId,groupId,uid!,String(member.role));}catch{report.push({row:i+2,status:"error",message:"Группа недоступна для вашего аккаунта."});errors++;continue;}}
-    const identityKey=email?hashKey(`email:${email}`):hashKey(`external:${externalId}`);
-    if(seen.has(identityKey)){report.push({row:i+2,status:"skipped",message:"Повтор этой записи в файле."});skipped++;continue;}
-    seen.add(identityKey);
+    const keys=[email?hashKey(`email:${email}`):"",externalId?hashKey(`external:${externalId}`):""].filter(Boolean);
+    if(keys.some(key=>seen.has(key))){report.push({row:i+2,status:"skipped",message:"Повтор этой записи в файле."});skipped++;continue;}
+    keys.forEach(key=>seen.add(key));
     const emailRef=email?db.doc(`orgs/${orgId}/identities/${hashKey(`email:${email}`)}`):null;
     const externalRef=externalId?db.doc(`orgs/${orgId}/identities/${hashKey(`external:${externalId}`)}`):null;
     const studentRef=db.collection(`orgs/${orgId}/students`).doc();
     try{
       const outcome=await db.runTransaction(async tx=>{
-        const refs=[emailRef,externalRef].filter((x):x is FirebaseFirestore.DocumentReference=>Boolean(x));
+        const refs=[emailRef,externalRef].filter(Boolean) as NonNullable<typeof emailRef>[];
         const identitySnaps=await Promise.all(refs.map(ref=>tx.get(ref)));
         const ids=[...new Set(identitySnaps.filter(s=>s.exists).map(s=>String(s.data()?.studentUid)))];
         if(ids.length>1)throw new Error("Email и внешний ID уже связаны с разными учащимися.");
