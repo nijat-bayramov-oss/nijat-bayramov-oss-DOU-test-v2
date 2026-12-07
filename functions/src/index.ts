@@ -187,7 +187,7 @@ type Question = {
 function hashKey(value: string) { return createHash("sha256").update(value).digest("hex"); }
 function safeQuestion(q: Question) {
   return { id: q.id, type: q.type, points: q.points ?? 1, question: q.question ?? "",
-    ...(q.options ? { options: q.options } : {}), ...(q.pairs ? { pairs: q.pairs.map(p=>({left:p.left,right:""})) } : {}) };
+    ...(q.options ? { options: q.options } : {}), ...(q.pairs ? { pairs: q.pairs.map(p=>({left:p.left})), options: q.pairs.map(p=>p.right).sort(()=>Math.random()-0.5) } : {}) };
 }
 function scoreAnswers(questions: Question[], answers: Record<string, unknown>) {
   let score = 0, maxScore = 0;
@@ -232,6 +232,7 @@ export const startAttempt = onCall(async (request) => {
     ]);
     if (existing.exists) return { attemptId, attemptNo: existing.data()?.attemptNo as number, questions: existing.data()?.safeQuestions ?? [] };
     if (!groupSnap.exists || groupSnap.data()?.status!=="active") throw new HttpsError("permission-denied","Учащийся не состоит в выбранной группе.");
+    if (!(examSnap.data()?.groupIds as string[] | undefined)?.includes(groupId)) throw new HttpsError("permission-denied","Экзамен не назначен выбранной группе.");
     if (!examSnap.exists || examSnap.data()?.status!=="published") throw new HttpsError("failed-precondition","Экзамен сейчас недоступен.");
     const exam=examSnap.data()!, policy=exam.settings?.attemptPolicy ?? {allowed:true,maxAttempts:1,selection:"best"};
     const now=Date.now();
@@ -260,7 +261,8 @@ export const startAttempt = onCall(async (request) => {
 
 export const submitAttempt = onCall(async (request) => {
   const orgId=inputOrg(request.data),uid=request.auth?.uid;
-  await requireMember(orgId,uid);
+  const member=await requireMember(orgId,uid);
+  if(member.role!=="student")throw new HttpsError("permission-denied","Отправить ответы может учащийся.");
   const examId=clean(request.data?.examId,120),attemptId=clean(request.data?.attemptId,120);
   const answers=request.data?.answers;
   if(!examId||!attemptId||!answers||typeof answers!=="object"||Array.isArray(answers))
@@ -319,4 +321,66 @@ export const selectCountedAttempt = onCall(async (request) => {
   });
   await batch.commit();
   return {attemptId,counted:true};
+});
+
+
+const allowedQuestionTypes = new Set(["single","multiple","case","input","matching"]);
+function validateQuestionSet(input: unknown): Question[] {
+  if(!Array.isArray(input)||input.length<1||input.length>100)throw new HttpsError("invalid-argument","В экзамене должно быть от 1 до 100 заданий.");
+  return input.map((item,index)=>{
+    const q=item as Question;
+    if(!q||!allowedQuestionTypes.has(q.type)||!String(q.question??"").trim()||!Number.isFinite(Number(q.points??1)))
+      throw new HttpsError("invalid-argument",`Некорректное задание №${index+1}.`);
+    if(q.type==="single"&&!Number.isInteger(q.correct))throw new HttpsError("invalid-argument",`Укажите правильный ответ в задании №${index+1}.`);
+    if(["multiple","case"].includes(q.type)&&(!Array.isArray(q.correct)||q.correct.length<1))throw new HttpsError("invalid-argument",`Укажите правильные ответы в задании №${index+1}.`);
+    if(q.type==="input"&&(!Array.isArray(q.correctValues)||!q.correctValues.length))throw new HttpsError("invalid-argument",`Укажите правильное значение в задании №${index+1}.`);
+    if(q.type==="matching"&&(!Array.isArray(q.pairs)||q.pairs.length<2))throw new HttpsError("invalid-argument",`Проверьте пары в задании №${index+1}.`);
+    return {...q,id:String(q.id??index+1),points:Math.max(0,Math.min(100,Number(q.points)||1))};
+  });
+}
+
+export const createExam = onCall(async(request)=>{
+  const orgId=inputOrg(request.data),member=await requireTeacher(orgId,request.auth?.uid);
+  const title=clean(request.data?.title,160),groupIds=request.data?.groupIds;
+  if(title.length<2||!Array.isArray(groupIds)||!groupIds.length)throw new HttpsError("invalid-argument","Укажите название и хотя бы одну группу.");
+  for(const groupId of groupIds)await requireGroupScope(orgId,clean(groupId,120),request.auth!.uid,String(member.role));
+  const ref=db.collection(`orgs/${orgId}/exams`).doc();
+  await ref.create({title,status:"draft",groupIds:[...new Set(groupIds.map((x:unknown)=>clean(x,120)))],
+    settings:{attemptPolicy:{allowed:true,maxAttempts:1,selection:"best"}},
+    createdBy:request.auth!.uid,createdAt:FieldValue.serverTimestamp(),updatedAt:FieldValue.serverTimestamp()});
+  return {examId:ref.id};
+});
+
+export const publishExam = onCall(async(request)=>{
+  const orgId=inputOrg(request.data),member=await requireTeacher(orgId,request.auth?.uid);
+  const examId=clean(request.data?.examId,120),questions=validateQuestionSet(request.data?.questionSnapshot);
+  const examRef=db.doc(`orgs/${orgId}/exams/${examId}`),exam=await examRef.get();
+  if(!exam.exists||exam.data()?.status!=="draft")throw new HttpsError("failed-precondition","Экзамен не найден или уже опубликован.");
+  for(const groupId of exam.data()?.groupIds as string[])await requireGroupScope(orgId,groupId,request.auth!.uid,String(member.role));
+  const policy=request.data?.attemptPolicy??{};
+  const selection=["first","best","latest","teacher_selected"].includes(policy.selection)?policy.selection:"best";
+  const maxAttempts=policy.maxAttempts===null?null:Math.max(1,Math.min(20,Number(policy.maxAttempts)||1));
+  const revisionId=db.collection(`orgs/${orgId}/exams/${examId}/revisions`).doc().id;
+  const revisionRef=examRef.collection("revisions").doc(revisionId);
+  await db.runTransaction(async tx=>{
+    const fresh=await tx.get(examRef);
+    if(fresh.data()?.status!=="draft")throw new HttpsError("aborted","Статус экзамена изменился.");
+    tx.create(revisionRef,{questionSnapshot:questions,scoringVersion:1,createdAt:FieldValue.serverTimestamp()});
+    tx.update(examRef,{status:"published",currentRevisionId:revisionId,
+      settings:{...fresh.data()?.settings,attemptPolicy:{allowed:true,maxAttempts,selection}},
+      publishedAt:FieldValue.serverTimestamp(),updatedAt:FieldValue.serverTimestamp()});
+  });
+  return {examId,revisionId,questionCount:questions.length};
+});
+
+export const listExams = onCall(async(request)=>{
+  const orgId=inputOrg(request.data),uid=request.auth?.uid;
+  const member=await requireMember(orgId,uid);
+  const snap=await db.collection(`orgs/${orgId}/exams`).where("status","==","published").get();
+  const exams=snap.docs.filter(d=>{
+    const x=d.data();
+    if(member.role==="student")return Array.isArray(x.groupIds)&&x.groupIds.some((id:string)=>request.data?.studentGroupIds?.includes(id));
+    return member.role==="teacher"?(x.createdBy===uid||x.groupIds?.some((id:string)=>x.teacherUids?.includes(uid))):true;
+  }).map(d=>({examId:d.id,title:d.data().title,groupIds:d.data().groupIds,attemptPolicy:d.data().settings?.attemptPolicy}));
+  return {exams};
 });
