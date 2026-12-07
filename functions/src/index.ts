@@ -193,7 +193,7 @@ function safeQuestion(q: Question) {
 }
 function scoreAnswers(questions: Question[], answers: Record<string, unknown>) {
   let score = 0, maxScore = 0;
-  const details: Array<{questionId:string;correct:boolean;points:number}> = [];
+  const details: Array<{questionId:string;correct:boolean;points:number;answer:unknown}> = [];
   for (const q of questions) {
     const points = Math.max(0, Math.min(100, Number(q.points) || 1)); maxScore += points;
     const answer = answers[String(q.id)];
