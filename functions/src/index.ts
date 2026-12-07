@@ -591,3 +591,30 @@ export const joinGroup = onCall(async(request)=>{
   });
   return {groupId,joined:true};
 });
+
+
+export const assignGroupTeachers = onCall(async(request)=>{
+  const orgId=inputOrg(request.data),uid=request.auth?.uid;
+  const actor=await requireTeacher(orgId,uid);
+  if(!["owner","admin"].includes(String(actor.role)))throw new HttpsError("permission-denied","Назначать преподавателей может владелец или администратор.");
+  const groupId=clean(request.data?.groupId,120),requested=request.data?.teacherUids;
+  if(!groupId||!Array.isArray(requested)||requested.length>20)throw new HttpsError("invalid-argument","Некорректный список преподавателей.");
+  const groupRef=db.doc(`orgs/${orgId}/groups/${groupId}`);
+  const groupSnap=await groupRef.get();
+  if(!groupSnap.exists||groupSnap.data()?.status!=="active")throw new HttpsError("not-found","Активная группа не найдена.");
+  const group=groupSnap.data()!,ownerUid=String(group.ownerTeacherUid??"");
+  const teacherUids=[...new Set([ownerUid,...requested.map((x:unknown)=>clean(x,128)).filter(Boolean)])];
+  if(!ownerUid||teacherUids.length>20)throw new HttpsError("failed-precondition","Сначала назначьте владельца группы.");
+  const memberRefs=teacherUids.map(id=>db.doc(`orgs/${orgId}/members/${id}`));
+  await db.runTransaction(async tx=>{
+    const members=await Promise.all(memberRefs.map(ref=>tx.get(ref)));
+    if(members.some(s=>!s.exists||s.data()?.status!=="active"||!["owner","admin","teacher"].includes(String(s.data()?.role))))
+      throw new HttpsError("invalid-argument","В списке есть пользователь без активной роли преподавателя.");
+    tx.update(groupRef,{teacherUids,updatedAt:FieldValue.serverTimestamp()});
+    tx.create(db.collection(`orgs/${orgId}/audit`).doc(),{
+      actorUid:uid,action:"group.teachers-assigned",entityType:"group",entityId:groupId,
+      timestamp:FieldValue.serverTimestamp(),metadata:{teacherUids}
+    });
+  });
+  return {groupId,teacherUids};
+});
