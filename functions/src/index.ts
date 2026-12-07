@@ -88,6 +88,7 @@ export const decideGroupRequest = onCall(async (request) => {
   if (!reqSnap.exists || reqSnap.data()?.status !== "pending") throw new HttpsError("failed-precondition", "Заявка уже обработана или не найдена.");
   const reqData = reqSnap.data()!;
   let targetRef;
+  let newGroupData: Record<string, unknown> | undefined;
   if (action === "approve") {
     if (groupId) {
       const scoped = await requireGroupScope(orgId, groupId, request.auth!.uid, String(member.role));
@@ -95,18 +96,18 @@ export const decideGroupRequest = onCall(async (request) => {
       if (scoped.group.status !== "active") throw new HttpsError("failed-precondition", "Группа архивирована.");
     } else {
       const name = reqData.proposedName as string;
-      const group = db.collection(`orgs/${orgId}/groups`).doc();
-      targetRef = group;
-      await group.create({
+      targetRef = db.collection(`orgs/${orgId}/groups`).doc();
+      newGroupData = {
         name, normalizedName: reqData.normalizedName, status: "active",
         ownerTeacherUid: request.auth!.uid, teacherUids: [request.auth!.uid],
         createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp()
-      });
+      };
     }
   }
   await db.runTransaction(async (tx) => {
     const fresh = await tx.get(reqRef);
     if (!fresh.exists || fresh.data()?.status !== "pending") throw new HttpsError("aborted", "Заявка уже обработана.");
+    if (targetRef && newGroupData) tx.create(targetRef, newGroupData);
     tx.update(reqRef, {
       status: action === "approve" ? "approved" : "rejected",
       reviewedBy: request.auth!.uid, reviewedAt: FieldValue.serverTimestamp(),
