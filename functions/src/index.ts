@@ -232,7 +232,7 @@ export const startAttempt = onCall(async (request) => {
     const [existing,groupSnap,examSnap,counterSnap] = await Promise.all([
       tx.get(attemptRef),tx.get(membershipRef),tx.get(examRef),tx.get(counterRef)
     ]);
-    if (existing.exists) return { attemptId, attemptNo: existing.data()?.attemptNo as number, questions: existing.data()?.safeQuestions ?? [] };
+    if (existing.exists) return { attemptId, attemptNo: existing.data()?.attemptNo as number, questions: existing.data()?.safeQuestions ?? [], deadlineAt: existing.data()?.deadlineAt?.toDate?.().toISOString?.() ?? null };
     if (!groupSnap.exists || groupSnap.data()?.status!=="active") throw new HttpsError("permission-denied","Учащийся не состоит в выбранной группе.");
     if (!(examSnap.data()?.groupIds as string[] | undefined)?.includes(groupId)) throw new HttpsError("permission-denied","Экзамен не назначен выбранной группе.");
     if (!examSnap.exists || examSnap.data()?.status!=="published") throw new HttpsError("failed-precondition","Экзамен сейчас недоступен.");
@@ -249,14 +249,16 @@ export const startAttempt = onCall(async (request) => {
     const questions=(revSnap.data()?.questionSnapshot ?? []) as Question[];
     if (!questions.length) throw new HttpsError("failed-precondition","В экзамене нет заданий.");
     const safeQuestions=questions.map(safeQuestion);
+    const durationMinutes=Math.max(0,Math.min(360,Number(policy.durationMinutes)||0));
+    const deadlineMillis=durationMinutes?now+durationMinutes*60_000:null;
     tx.create(attemptRef,{
       studentUid:uid,groupIdAtStart:groupId,attemptNo,status:"in_progress",
-      startedAt:FieldValue.serverTimestamp(),examRevisionId:revisionId,
-      answers:null,score:null,maxScore:null,counted:false,idempotencyKey,
+      startedAt:FieldValue.serverTimestamp(),deadlineAt:deadlineMillis?new Date(deadlineMillis):null,examRevisionId:revisionId,
+      answers:{},score:null,maxScore:null,counted:false,idempotencyKey,
       questionSnapshot:questions,safeQuestions
     });
     tx.set(counterRef,{count:attemptNo,updatedAt:FieldValue.serverTimestamp()},{merge:true});
-    return {attemptId,attemptNo,questions:safeQuestions};
+    return {attemptId,attemptNo,questions:safeQuestions,deadlineAt:deadlineMillis?new Date(deadlineMillis).toISOString():null};
   });
   return result;
 });
@@ -277,7 +279,10 @@ export const submitAttempt = onCall(async (request) => {
     if(a.data()?.status==="submitted")return {attemptId,attemptNo:a.data()?.attemptNo,score:a.data()?.score,maxScore:a.data()?.maxScore,counted:a.data()?.counted};
     if(a.data()?.status!=="in_progress")throw new HttpsError("failed-precondition","Попытка закрыта.");
     const policy=e.data()?.settings?.attemptPolicy ?? {selection:"best"};
-    const grade=scoreAnswers(a.data()?.questionSnapshot as Question[],answers as Record<string,unknown>);
+    const deadlineMillis=a.data()?.deadlineAt?.toMillis?.() as number|undefined;
+    const timedOut=Boolean(deadlineMillis&&Date.now()>=deadlineMillis);
+    const effectiveAnswers=timedOut?(a.data()?.answers as Record<string,unknown>??{}):answers as Record<string,unknown>;
+    const grade=scoreAnswers(a.data()?.questionSnapshot as Question[],effectiveAnswers);
     const submittedAt=FieldValue.serverTimestamp();
     let counted=false;
     if(policy.selection!=="teacher_selected"){
@@ -292,8 +297,8 @@ export const submitAttempt = onCall(async (request) => {
       for(const c of candidates){const selected=c.ref.id===chosen.ref.id;tx.update(c.ref,{counted:selected});}
       counted=chosen.ref.id===attemptId;
     }
-    tx.update(attemptRef,{answers,score:grade.score,maxScore:grade.maxScore,questionResults:grade.details,status:"submitted",submittedAt});
-    return {attemptId,attemptNo:a.data()?.attemptNo,score:grade.score,maxScore:grade.maxScore,counted};
+    tx.update(attemptRef,{answers:effectiveAnswers,score:grade.score,maxScore:grade.maxScore,questionResults:grade.details,status:"submitted",submittedAt,timedOut});
+    return {attemptId,attemptNo:a.data()?.attemptNo,score:grade.score,maxScore:grade.maxScore,counted,timedOut};
   });
   return response;
 });
@@ -645,4 +650,24 @@ export const listExamQuestions = onCall(async(request)=>{
   const revision=await examRef.collection("revisions").doc(String(exam.data()?.currentRevisionId)).get();
   const questions=(revision.data()?.questionSnapshot??[]) as Question[];
   return {questions:questions.map(q=>({id:String(q.id),prompt:q.question??"",type:q.type,points:q.points??1}))};
+});
+
+
+export const saveAttemptProgress = onCall(async(request)=>{
+  const orgId=inputOrg(request.data),uid=request.auth?.uid;
+  const member=await requireMember(orgId,uid);
+  if(member.role!=="student")throw new HttpsError("permission-denied","Сохранять ответы может учащийся.");
+  const examId=clean(request.data?.examId,120),attemptId=clean(request.data?.attemptId,120),answers=request.data?.answers;
+  if(!examId||!attemptId||!answers||typeof answers!=="object"||Array.isArray(answers)||JSON.stringify(answers).length>50000)
+    throw new HttpsError("invalid-argument","Некорректные ответы.");
+  const ref=db.doc(`orgs/${orgId}/exams/${examId}/attempts/${attemptId}`);
+  await db.runTransaction(async tx=>{
+    const snap=await tx.get(ref);
+    if(!snap.exists||snap.data()?.studentUid!==uid)throw new HttpsError("not-found","Попытка не найдена.");
+    if(snap.data()?.status!=="in_progress")throw new HttpsError("failed-precondition","Попытка уже завершена.");
+    const deadline=snap.data()?.deadlineAt?.toMillis?.() as number|undefined;
+    if(deadline&&Date.now()>=deadline)throw new HttpsError("deadline-exceeded","Время попытки истекло.");
+    tx.update(ref,{answers,updatedAt:FieldValue.serverTimestamp()});
+  });
+  return {saved:true};
 });
