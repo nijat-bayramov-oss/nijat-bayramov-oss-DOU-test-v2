@@ -230,7 +230,7 @@ function renderAttempt(user:User,member:Membership,examId:string,started:{attemp
 }
 async function studentsPage(user:User,member:Membership) {
   const {groups}=await call<{},{groups:Group[]}>("listGroups",{});
-  let rows:Array<{studentUid:string;displayName:string;email:string;externalId:string;joinedAt:string|null}>=[];
+  let rows:Array<{studentUid:string;displayName:string;email:string;externalId:string;joinedAt:string|null}>=[];let truncated=false;
   const options=groups.map(g=>"<option value=\""+esc(g.groupId)+"\">"+esc(g.name)+"</option>").join("");
   const body="<section class=\"panel\"><div class=\"panel-head\"><div><h2>Список учащихся</h2><p class=\"muted\">Данные доступны только в пределах назначенных вам групп.</p></div></div><form id=\"student-filter\" class=\"filter-grid\"><label>Группа<select name=\"groupId\" required><option value=\">Выберите группу</option>"+options+"</select></label><button>Загрузить список</button></form><label class=\"roster-search\">Поиск<input id=\"student-search\" type=\"search\" placeholder=\"ФИО, email или внешний ID\" /></label><div id=\"roster-results\"><div class=\"empty\"><strong>Выберите группу</strong><span>Список учащихся загрузится после выбора группы.</span></div></div></section>";
   shell(user,member,body,navTeacher);
@@ -247,7 +247,7 @@ async function studentsPage(user:User,member:Membership) {
   form.addEventListener("submit",async e=>{
     e.preventDefault();const groupId=String(new FormData(form).get("groupId")||"");
     target.innerHTML="<p class=\"muted\">Загружаем список…</p>";
-    try{const data=await call<{groupId:string},{students:Array<{studentUid:string;displayName:string;email:string;externalId:string;joinedAt:string|null}>;truncated:boolean}>("listStudents",{groupId});rows=data.students;draw();if(data.truncated)notice="Показаны первые 500 учащихся. Для полной выгрузки используйте экспорт списков.";}
+    try{const data=await call<{groupId:string},{students:Array<{studentUid:string;displayName:string;email:string;externalId:string;joinedAt:string|null}>;truncated:boolean}>("listStudents",{groupId});rows=data.students;truncated=data.truncated;draw();}
     catch{target.innerHTML="<p class=\"error\">Не удалось загрузить список этой группы.</p>";}
   });
 }
