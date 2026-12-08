@@ -635,6 +635,45 @@ export const assignGroupTeachers = onCall(async(request)=>{
 });
 
 
+export const listQuestionBank = onCall(async(request)=>{
+  const orgId=inputOrg(request.data),uid=request.auth?.uid;
+  const member=await requireTeacher(orgId,uid);
+  const snap=await db.collection("orgs/"+orgId+"/questionBank").orderBy("updatedAt","desc").limit(200).get();
+  const visible=snap.docs.filter(d=>{
+    if(["owner","admin"].includes(String(member.role)))return true;
+    const data=d.data(),shared=(data.groupIds as string[]|undefined)??[];
+    return data.createdBy===uid||shared.some(id=>(data.teacherUids as string[]|undefined)?.includes(uid!)===true);
+  }).map(d=>({questionId:d.id,...d.data()}));
+  return {questions:visible};
+});
+
+export const saveQuestionToBank = onCall(async(request)=>{
+  const orgId=inputOrg(request.data),uid=request.auth?.uid;
+  const member=await requireTeacher(orgId,uid);
+  const question=request.data?.question as Question|undefined;
+  const groupIds=[...new Set((Array.isArray(request.data?.groupIds)?request.data.groupIds:[])
+    .map((x:unknown)=>clean(x,120)).filter(Boolean))] as string[];
+  if(!question||!question.id||!question.type||!clean(question.question,2000)||groupIds.length>20)
+    throw new HttpsError("invalid-argument","Проверьте текст задания и область доступа.");
+  for(const groupId of groupIds)await requireGroupScope(orgId,groupId,uid!,String(member.role));
+  const id=hashKey(uid+":"+JSON.stringify(question)).slice(0,40);
+  const ref=db.doc("orgs/"+orgId+"/questionBank/"+id);
+  const teacherGroups=await Promise.all(groupIds.map(async groupId=>{
+    const snap=await db.doc("orgs/"+orgId+"/groups/"+groupId).get();
+    return (snap.data()?.teacherUids??[]) as string[];
+  }));
+  await ref.set({
+    question,createdBy:uid,groupIds,teacherUids:groupIds.length
+      ? [...new Set(teacherGroups.flat())] : [uid],
+    updatedAt:FieldValue.serverTimestamp(),createdAt:FieldValue.serverTimestamp()
+  },{merge:true});
+  await db.collection("orgs/"+orgId+"/audit").add({
+    actorUid:uid,action:"question-bank.saved",entityType:"question",entityId:id,
+    timestamp:FieldValue.serverTimestamp(),metadata:{groupIds}
+  });
+  return {questionId:id};
+});
+
 export const listExamQuestions = onCall(async(request)=>{
   const orgId=inputOrg(request.data),uid=request.auth?.uid;
   const member=await requireTeacher(orgId,uid);
