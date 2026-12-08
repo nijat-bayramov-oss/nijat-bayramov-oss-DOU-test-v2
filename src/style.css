@@ -24,3 +24,6 @@
 
 
 .choose-counted{border:1px solid #b9e2e4;background:#eaf8f8;color:#087f91;border-radius:9px;padding:7px 10px;font-weight:700;font-size:11px;white-space:nowrap}.choose-counted:hover{background:#d9f1f2}
+
+
+.attempt-heading{display:flex;align-items:center;justify-content:space-between;gap:16px}.timer-box{min-width:112px;padding:12px 15px;border:1px solid #b8e5e6;background:#effafa;border-radius:13px;text-align:center;color:#087d89}.timer-box span{display:block;font-size:9px;font-weight:800;letter-spacing:.14em}.timer-box strong{display:block;font:800 25px Manrope;margin-top:4px;font-variant-numeric:tabular-nums}#save-status{font-size:11px;min-height:14px}@media(max-width:550px){.attempt-heading{align-items:flex-start}.timer-box{min-width:92px;padding:9px}.timer-box strong{font-size:20px}}
