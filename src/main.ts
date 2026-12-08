@@ -228,6 +228,41 @@ function renderAttempt(user:User,member:Membership,examId:string,started:{attemp
   form.addEventListener("submit",event=>{event.preventDefault();void submitAttempt(false);});
   if(started.deadlineAt){const deadline=Date.parse(started.deadlineAt),label=root.querySelector<HTMLElement>("#timer-value")!;const tick=()=>{const remaining=Math.max(0,deadline-Date.now());label.textContent=`${String(Math.floor(remaining/60000)).padStart(2,"0")}:${String(Math.floor(remaining%60000/1000)).padStart(2,"0")}`;if(remaining===0){form.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement|HTMLButtonElement>("input,select,textarea,button").forEach(el=>{if(el.type!=="submit")el.disabled=true;});void submitAttempt(true);}};tick();timerId=window.setInterval(tick,1000);}
 }
+async function attemptsPage(user:User,member:Membership) {
+  const [{exams},{groups}]=await Promise.all([
+    call<{},{exams:Array<{examId:string;title:string;groupIds:string[]}>}>("listExams",{}),
+    call<{},{groups:Group[]}>("listGroups",{})
+  ]);
+  const groupMap=new Map(groups.map(g=>[g.groupId,g]));
+  let rows:Array<{attemptId:string;studentUid:string;studentName:string;groupId:string;attemptNo:number;status:string;score:number|null;maxScore:number|null;counted:boolean;startedAt:string|null;submittedAt:string|null}>=[];
+  let truncated=false;
+  const examOptions=exams.map(e=>"<option value=\""+esc(e.examId)+"\">"+esc(e.title)+"</option>").join("");
+  const body="<section class=\"panel\"><div class=\"panel-head\"><div><h2>Журнал попыток</h2><p class=\"muted\">Показываются результаты и статусы без ответов на задания.</p></div></div><form id=\"attempt-filter\" class=\"filter-grid\"><label>Экзамен<select name=\"examId\" required><option value=\"\">Выберите экзамен</option>"+examOptions+"</select></label><label>Группа<select name=\"groupId\"><option value=\"\">Все доступные группы экзамена</option></select></label><button>Показать попытки</button></form><label class=\"roster-search\">Поиск учащегося<input id=\"attempt-search\" type=\"search\" placeholder=\"ФИО или UID\" /></label><div id=\"attempt-results\"><div class=\"empty\"><strong>Выберите экзамен</strong><span>Журнал загрузится после выбора фильтра.</span></div></div></section>";
+  shell(user,member,body,navTeacher);
+  const form=root.querySelector<HTMLFormElement>("#attempt-filter")!;
+  const examSelect=form.elements.namedItem("examId") as HTMLSelectElement;
+  const groupSelect=form.elements.namedItem("groupId") as HTMLSelectElement;
+  const search=root.querySelector<HTMLInputElement>("#attempt-search")!;
+  const target=root.querySelector<HTMLDivElement>("#attempt-results")!;
+  examSelect.addEventListener("change",()=>{
+    const exam=exams.find(x=>x.examId===examSelect.value);
+    groupSelect.innerHTML="<option value=\"\">Все доступные группы экзамена</option>"+(exam?.groupIds??[]).filter(id=>groupMap.has(id)).map(id=>"<option value=\""+esc(id)+"\">"+esc(groupMap.get(id)!.name)+"</option>").join("");
+  });
+  const draw=()=>{
+    const term=search.value.trim().toLocaleLowerCase("ru-RU");
+    const filtered=rows.filter(x=>(x.studentName+" "+x.studentUid).toLocaleLowerCase("ru-RU").includes(term));
+    const date=(value:string|null)=>value?new Date(value).toLocaleString("ru-RU"):"—";
+    const table=filtered.map(x=>"<tr><td>"+esc(x.studentName)+"<small class=\"table-sub\">"+esc(x.studentUid.slice(0,10))+"</small></td><td>"+esc(groupMap.get(x.groupId)?.name??x.groupId)+"</td><td>"+x.attemptNo+"</td><td>"+(x.score===null?"—":x.score+" / "+x.maxScore)+"</td><td>"+(x.status==="in_progress"?"В процессе":"Завершена")+"</td><td>"+(x.counted?"Да":"Нет")+"</td><td>"+esc(date(x.startedAt))+"</td><td>"+esc(date(x.submittedAt))+"</td></tr>").join("");
+    target.innerHTML=(truncated?"<p class=\"notice\">Показаны 500 последних попыток; есть более ранние записи.</p>":"")+(filtered.length?"<p class=\"muted\">Показано: "+filtered.length+" из "+rows.length+"</p><div class=\"analytics-table\"><table><thead><tr><th>Учащийся</th><th>Группа</th><th>Попытка</th><th>Баллы</th><th>Статус</th><th>Учтена</th><th>Начата</th><th>Завершена</th></tr></thead><tbody>"+table+"</tbody></table></div>":"<div class=\"empty\"><strong>Попыток не найдено</strong><span>В выбранном экзамене пока нет попыток.</span></div>");
+  };
+  search.addEventListener("input",draw);
+  form.addEventListener("submit",async e=>{
+    e.preventDefault();const examId=examSelect.value,groupId=groupSelect.value;
+    target.innerHTML="<p class=\"muted\">Загружаем попытки…</p>";
+    try{const data=await call<{examId:string;groupId:string},{attempts:typeof rows;truncated:boolean}>("listAttempts",{examId,groupId});rows=data.attempts;truncated=data.truncated;draw();}
+    catch{target.innerHTML="<p class=\"error\">Не удалось загрузить журнал. Проверьте доступ к экзамену и группам.</p>";}
+  });
+}
 async function studentsPage(user:User,member:Membership) {
   const {groups}=await call<{},{groups:Group[]}>("listGroups",{});
   let rows:Array<{studentUid:string;displayName:string;email:string;externalId:string;joinedAt:string|null}>=[];let truncated=false;
@@ -263,6 +298,7 @@ async function renderDashboard(user:User,member:Membership) {
   if(!teacher&&member.role!=="student"){root.innerHTML=`<main class="login"><h1>Нет доступа</h1><p class="muted">Роль этой учётной записи не поддерживается.</p><button id="logout">Выйти</button></main>`;root.querySelector("#logout")!.addEventListener("click",()=>signOut(auth!));return;}
   if(active==="Группы"){try{await groupsPage(user,member);}catch{notice="Не удалось загрузить группы из staging.";shell(user,member,empty("Ошибка загрузки","Проверьте Cloud Functions и доступ к staging."),teacher?navTeacher:["Группы","Заявки"]);}return;}
   if(active==="Учащиеся"&&teacher){try{await studentsPage(user,member);}catch{shell(user,member,empty("Список недоступен","Проверьте доступ к группам и staging."),navTeacher);}return;}
+  if(active==="Попытки"&&teacher){try{await attemptsPage(user,member);}catch{shell(user,member,empty("Журнал недоступен","Проверьте доступ к экзаменам и staging."),navTeacher);}return;}
   if(active==="Заявки"){try{await requestsPage(user,member);}catch{shell(user,member,empty("Ошибка загрузки","Проверьте Cloud Functions и доступ к staging."),teacher?navTeacher:["Группы","Заявки","Экзамены"]);}return;}
   if(active==="Экзамены"&&teacher){try{await examAuthoringPage(user,member);}catch{shell(user,member,empty("Конструктор недоступен","Проверьте доступ к группам и staging."),navTeacher);}return;}
   if(active==="Импорт Excel"&&teacher){try{await importPage(user,member);}catch{shell(user,member,empty("Импорт недоступен","Проверьте доступ к группам и staging."),navTeacher);}return;}

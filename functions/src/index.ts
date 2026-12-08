@@ -427,6 +427,44 @@ export const listExams = onCall(async(request)=>{
 });
 
 
+export const listAttempts = onCall(async(request)=>{
+  const orgId=inputOrg(request.data),uid=request.auth?.uid;
+  const member=await requireTeacher(orgId,uid);
+  const examId=clean(request.data?.examId,120),groupId=clean(request.data?.groupId,120);
+  if(!examId)throw new HttpsError("invalid-argument","Выберите экзамен.");
+  const examSnap=await db.doc("orgs/"+orgId+"/exams/"+examId).get();
+  if(!examSnap.exists)throw new HttpsError("not-found","Экзамен не найден.");
+  const examGroups=(examSnap.data()?.groupIds as string[]|undefined)??[];
+  let allowedGroups:string[];
+  if(["owner","admin"].includes(String(member.role)))allowedGroups=examGroups;
+  else {
+    allowedGroups=[];
+    for(const id of examGroups){try{await requireGroupScope(orgId,id,uid!,String(member.role));allowedGroups.push(id);}catch{}}
+  }
+  if(groupId){
+    if(!examGroups.includes(groupId)||!allowedGroups.includes(groupId))
+      throw new HttpsError("permission-denied","Экзамен или группа недоступны.");
+    allowedGroups=[groupId];
+  }
+  if(!allowedGroups.length)throw new HttpsError("permission-denied","Нет доступа к группам этого экзамена.");
+  const snap=await db.collection("orgs/"+orgId+"/exams/"+examId+"/attempts").orderBy("startedAt","desc").limit(500).get();
+  const selected=snap.docs.filter(d=>{
+    const data=d.data();
+    return allowedGroups.includes(String(data.groupIdAtStart))&&["submitted","in_progress"].includes(String(data.status));
+  });
+  const uids=[...new Set(selected.map(d=>String(d.data().studentUid)))];
+  const profiles=await Promise.all(uids.map(id=>db.doc("orgs/"+orgId+"/students/"+id).get()));
+  const names=new Map(uids.map((id,i)=>[id,clean(profiles[i].data()?.displayName,120)||id.slice(0,10)]));
+  const attempts=selected.map(d=>{
+    const data=d.data(),uid=String(data.studentUid);
+    return {attemptId:d.id,studentUid:uid,studentName:names.get(uid),groupId:String(data.groupIdAtStart),
+      attemptNo:Number(data.attemptNo)||0,status:data.status,score:data.score??null,maxScore:data.maxScore??null,
+      counted:data.counted===true,startedAt:data.startedAt?.toDate?.().toISOString?.()??null,
+      submittedAt:data.submittedAt?.toDate?.().toISOString?.()??null};
+  });
+  return {examId,attempts,truncated:snap.size===500};
+});
+
 export const getAnalytics = onCall(async(request)=>{
   const orgId=inputOrg(request.data),uid=request.auth?.uid;
   const member=await requireMember(orgId,uid);
