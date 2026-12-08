@@ -1,5 +1,5 @@
 import { initializeApp } from "firebase-admin/app";
-import { FieldValue, getFirestore } from "firebase-admin/firestore";
+import { FieldValue, Timestamp, getFirestore } from "firebase-admin/firestore";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 
 initializeApp();
@@ -516,38 +516,65 @@ export const getAnalytics = onCall(async(request)=>{
   if(!["overall","group","student","question"].includes(scope))throw new HttpsError("invalid-argument","Некорректный срез аналитики.");
   const examId=clean(request.data?.examId,120);
   if(!examId)throw new HttpsError("invalid-argument","Выберите экзамен.");
-  const examRef=db.doc(`orgs/${orgId}/exams/${examId}`),examSnap=await examRef.get();
+  const examSnap=await db.doc("orgs/"+orgId+"/exams/"+examId).get();
   if(!examSnap.exists)throw new HttpsError("not-found","Экзамен не найден.");
   const exam=examSnap.data()!;
+  const examGroups=(exam.groupIds as string[]|undefined)??[];
   let groupId=clean(request.data?.groupId,120),studentUid=clean(request.data?.studentUid,128);
+  let allowedGroups:string[]|null=null;
+
   if(member.role==="student"){
     if(scope!=="student")throw new HttpsError("permission-denied","Учащийся может видеть только собственные результаты.");
     studentUid=uid!;
+    const profile=await db.doc("orgs/"+orgId+"/students/"+uid).get();
+    const studentGroups=(profile.data()?.groupIds as string[]|undefined)??[];
+    allowedGroups=examGroups.filter(id=>studentGroups.includes(id));
   } else if(member.role==="teacher"){
-    if(scope==="overall")throw new HttpsError("permission-denied","Общая аналитика доступна администратору.");
-    if(scope==="group"||scope==="student"||scope==="question"){
-      if(!groupId)throw new HttpsError("invalid-argument","Выберите группу.");
+    if(scope==="overall"){
+      allowedGroups=[];
+      for(const id of examGroups){try{await requireGroupScope(orgId,id,uid!,String(member.role));allowedGroups.push(id);}catch{}}
+      if(!allowedGroups.length)throw new HttpsError("permission-denied","У вас нет групп для этого экзамена.");
+    } else {
+      if(!["group","student","question"].includes(scope)||!groupId)throw new HttpsError("invalid-argument","Выберите группу.");
+      if(!examGroups.includes(groupId))throw new HttpsError("permission-denied","Экзамен не назначен этой группе.");
       await requireGroupScope(orgId,groupId,uid!,String(member.role));
+      allowedGroups=[groupId];
     }
-  } else if(!["owner","admin"].includes(String(member.role))){
+  } else if(["owner","admin"].includes(String(member.role))){
+    if(scope!=="overall"){
+      if(!["group","student","question"].includes(scope)||!groupId)throw new HttpsError("invalid-argument","Выберите группу.");
+      if(!examGroups.includes(groupId))throw new HttpsError("permission-denied","Экзамен не назначен этой группе.");
+      allowedGroups=[groupId];
+    }
+  } else {
     throw new HttpsError("permission-denied","Недостаточно прав.");
   }
   if(scope==="student"&&!studentUid)throw new HttpsError("invalid-argument","Не указан учащийся.");
   if(scope==="question"&&!clean(request.data?.questionId,120))throw new HttpsError("invalid-argument","Не указан вопрос.");
 
-  let allowedGroups:string[]|null=null;
-  if(scope==="group")allowedGroups=[groupId];
-  if(scope==="student"&&member.role==="student"){
-    const p=await db.doc(`orgs/${orgId}/students/${studentUid}`).get();
-    allowedGroups=(p.data()?.groupIds as string[]|undefined)??[];
+  const dateStart=clean(request.data?.dateStart,10),dateEnd=clean(request.data?.dateEnd,10);
+  const datePattern=/^\\d{4}-\\d{2}-\\d{2}$/;
+  if((dateStart&&!datePattern.test(dateStart))||(dateEnd&&!datePattern.test(dateEnd)))
+    throw new HttpsError("invalid-argument","Укажите корректный период.");
+  const from=dateStart?new Date(dateStart+"T00:00:00.000Z"):null;
+  const to=dateEnd?new Date(dateEnd+"T23:59:59.999Z"):null;
+  if((from&&!Number.isFinite(from.getTime()))||(to&&!Number.isFinite(to.getTime()))||(from&&to&&from>to))
+    throw new HttpsError("invalid-argument","Начало периода должно быть не позже конца.");
+  if(allowedGroups&&allowedGroups.length>30)
+    throw new HttpsError("resource-exhausted","Уточните группу: общая аналитика поддерживает до 30 назначенных групп за запрос.");
+
+  const attemptsRef=db.collection("orgs/"+orgId+"/exams/"+examId+"/attempts");
+  let query=attemptsRef.where("status","==","submitted");
+  if(allowedGroups){
+    if(allowedGroups.length===1)query=query.where("groupIdAtStart","==",allowedGroups[0]);
+    else if(allowedGroups.length>1)query=query.where("groupIdAtStart","in",allowedGroups);
+    else return {examId,title:exam.title,scope,selection:exam.settings?.attemptPolicy?.selection??"best",attempts:0,students:0,averageScore:0,medianScore:0,passRate:0,truncated:false,period:{from:dateStart||null,to:dateEnd||null}};
   }
-  const query=db.collection(`orgs/${orgId}/exams/${examId}/attempts`).where("status","==","submitted").limit(1000);
-  const snapshot=await query.get();
-  let attempts=snapshot.docs.map(d=>({id:d.id,...d.data()}))
-    .filter((a:any)=>a.counted===true);
+  if(from)query=query.where("submittedAt",">=",Timestamp.fromDate(from));
+  if(to)query=query.where("submittedAt","<=",Timestamp.fromDate(to));
+  const snapshot=await query.orderBy("submittedAt","desc").limit(1000).get();
+  let attempts=snapshot.docs.map(d=>({id:d.id,...d.data()})).filter((a:any)=>a.counted===true);
   if(scope==="student")attempts=attempts.filter((a:any)=>a.studentUid===studentUid);
-  if(allowedGroups)attempts=attempts.filter((a:any)=>allowedGroups!.includes(a.groupIdAtStart));
-  if(groupId&&scope==="question")attempts=attempts.filter((a:any)=>a.groupIdAtStart===groupId);
   const scores=attempts.map((a:any)=>Number(a.score)||0).sort((a,b)=>a-b);
   const avg=scores.length?scores.reduce((a,b)=>a+b,0)/scores.length:0;
   const median=scores.length?(scores.length%2?scores[(scores.length-1)/2]:(scores[scores.length/2-1]+scores[scores.length/2])/2):0;
@@ -555,7 +582,7 @@ export const getAnalytics = onCall(async(request)=>{
   const passed=attempts.filter((a:any)=>Number(a.maxScore)>0&&Number(a.score)/Number(a.maxScore)>=passRatio).length;
   const base={examId,title:exam.title,scope,selection:exam.settings?.attemptPolicy?.selection??"best",attempts:attempts.length,students:new Set(attempts.map((a:any)=>a.studentUid)).size,
     averageScore:Number(avg.toFixed(2)),medianScore:Number(median.toFixed(2)),passRate:attempts.length?Number((passed/attempts.length*100).toFixed(1)):0,
-    truncated:snapshot.size===1000};
+    truncated:snapshot.size===1000,period:{from:dateStart||null,to:dateEnd||null}};
   if(scope==="student"){
     return {...base,history:attempts.sort((a:any,b:any)=>Number(a.attemptNo)-Number(b.attemptNo)).map((a:any)=>({
       attemptId:a.id,attemptNo:a.attemptNo,score:a.score,maxScore:a.maxScore,counted:a.counted,
@@ -581,7 +608,6 @@ export const getAnalytics = onCall(async(request)=>{
   }
   return base;
 });
-
 
 export const importStudents = onCall(async(request)=>{
   const orgId=inputOrg(request.data),uid=request.auth?.uid;
