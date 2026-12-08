@@ -7,15 +7,10 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/orgs/$(orgId)/members/$(request.auth.uid))
         && get(/databases/$(database)/documents/orgs/$(orgId)/members/$(request.auth.uid)).data.status == 'active';
     }
-    function roleIn(orgId, roles) {
-      return activeMember(orgId)
-        && get(/databases/$(database)/documents/orgs/$(orgId)/members/$(request.auth.uid)).data.role in roles;
-    }
-
     match /orgs/{orgId}/members/{uid} {
-      allow get: if signedIn() && (request.auth.uid == uid || roleIn(orgId, ['owner', 'admin']));
-      allow list: if roleIn(orgId, ['owner', 'admin']);
-      allow write: if false; // membership/role assignment is server-admin only
+      // The client may read only its own membership for the signed-in bootstrap flow.
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow list, write: if false;
     }
     match /orgs/{orgId}/groups/{groupId} {
       // Group data is accessed through scoped callable functions; do not expose direct browser reads.
