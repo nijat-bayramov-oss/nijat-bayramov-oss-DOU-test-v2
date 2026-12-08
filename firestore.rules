@@ -18,8 +18,8 @@ service cloud.firestore {
       allow write: if false; // membership/role assignment is server-admin only
     }
     match /orgs/{orgId}/groups/{groupId} {
-      allow read: if roleIn(orgId, ['owner', 'admin', 'teacher', 'student']);
-      allow write: if false; // group mutations will be mediated by trusted backend
+      // Group data is accessed through scoped callable functions; do not expose direct browser reads.
+      allow read, write: if false;
     }
     match /orgs/{orgId}/{document=**} {
       allow read, write: if false;
