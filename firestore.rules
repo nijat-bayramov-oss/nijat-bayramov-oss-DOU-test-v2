@@ -1,0 +1,26 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function activeMember(orgId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/orgs/$(orgId)/members/$(request.auth.uid))
+        && get(/databases/$(database)/documents/orgs/$(orgId)/members/$(request.auth.uid)).data.status == 'active';
+    }
+    match /orgs/{orgId}/members/{uid} {
+      // The client may read only its own membership for the signed-in bootstrap flow.
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow list, write: if false;
+    }
+    match /orgs/{orgId}/groups/{groupId} {
+      // Group data is accessed through scoped callable functions; do not expose direct browser reads.
+      allow read, write: if false;
+    }
+    match /orgs/{orgId}/{document=**} {
+      allow read, write: if false;
+    }
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
