@@ -232,7 +232,7 @@ async function studentsPage(user:User,member:Membership) {
   const {groups}=await call<{},{groups:Group[]}>("listGroups",{});
   let rows:Array<{studentUid:string;displayName:string;email:string;externalId:string;joinedAt:string|null}>=[];let truncated=false;
   const options=groups.map(g=>"<option value=\""+esc(g.groupId)+"\">"+esc(g.name)+"</option>").join("");
-  const body="<section class=\"panel\"><div class=\"panel-head\"><div><h2>Список учащихся</h2><p class=\"muted\">Данные доступны только в пределах назначенных вам групп.</p></div></div><form id=\"student-filter\" class=\"filter-grid\"><label>Группа<select name=\"groupId\" required><option value=\">Выберите группу</option>"+options+"</select></label><button>Загрузить список</button></form><label class=\"roster-search\">Поиск<input id=\"student-search\" type=\"search\" placeholder=\"ФИО, email или внешний ID\" /></label><div id=\"roster-results\"><div class=\"empty\"><strong>Выберите группу</strong><span>Список учащихся загрузится после выбора группы.</span></div></div></section>";
+  const body="<section class=\"panel\"><div class=\"panel-head\"><div><h2>Список учащихся</h2><p class=\"muted\">Данные доступны только в пределах назначенных вам групп.</p></div></div><form id=\"student-filter\" class=\"filter-grid\"><label>Группа<select name=\"groupId\" required><option value=\"\">Выберите группу</option>"+options+"</select></label><button>Загрузить список</button></form><label class=\"roster-search\">Поиск<input id=\"student-search\" type=\"search\" placeholder=\"ФИО, email или внешний ID\" /></label><div id=\"roster-results\"><div class=\"empty\"><strong>Выберите группу</strong><span>Список учащихся загрузится после выбора группы.</span></div></div></section>";
   shell(user,member,body,navTeacher);
   const form=root.querySelector<HTMLFormElement>("#student-filter")!;
   const target=root.querySelector<HTMLDivElement>("#roster-results")!;
@@ -241,7 +241,7 @@ async function studentsPage(user:User,member:Membership) {
     const term=search.value.trim().toLocaleLowerCase("ru-RU");
     const filtered=rows.filter(x=>(x.displayName+" "+x.email+" "+x.externalId).toLocaleLowerCase("ru-RU").includes(term));
     const table=filtered.map(x=>"<tr><td>"+esc(x.displayName)+"</td><td>"+esc(x.email||"—")+"</td><td>"+esc(x.externalId||"—")+"</td><td>"+esc(x.joinedAt?new Date(x.joinedAt).toLocaleDateString("ru-RU"):"—")+"</td></tr>").join("");
-    target.innerHTML=filtered.length?"<p class=\"muted\">Показано: "+filtered.length+" из "+rows.length+"</p><div class=\"analytics-table\"><table><thead><tr><th>Учащийся</th><th>Email</th><th>Внешний ID</th><th>В группе с</th></tr></thead><tbody>"+table+"</tbody></table></div>":"<div class=\"empty\"><strong>Ничего не найдено</strong><span>Измените запрос поиска или проверьте список группы.</span></div>";
+    target.innerHTML=(truncated?"<p class=\"notice\">В этой группе больше 500 учащихся; показаны первые 500.</p>":"")+(filtered.length?"<p class=\"muted\">Показано: "+filtered.length+" из "+rows.length+"</p><div class="analytics-table"><table><thead><tr><th>Учащийся</th><th>Email</th><th>Внешний ID</th><th>В группе с</th></tr></thead><tbody>"+table+"</tbody></table></div> :"<div class=\"empty\"><strong>Ничего не найдено</strong><span>Измените запрос поиска или проверьте список группы.</span></div>");
   };
   search.addEventListener("input",draw);
   form.addEventListener("submit",async e=>{
