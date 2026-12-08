@@ -241,7 +241,7 @@ async function studentsPage(user:User,member:Membership) {
     const term=search.value.trim().toLocaleLowerCase("ru-RU");
     const filtered=rows.filter(x=>(x.displayName+" "+x.email+" "+x.externalId).toLocaleLowerCase("ru-RU").includes(term));
     const table=filtered.map(x=>"<tr><td>"+esc(x.displayName)+"</td><td>"+esc(x.email||"—")+"</td><td>"+esc(x.externalId||"—")+"</td><td>"+esc(x.joinedAt?new Date(x.joinedAt).toLocaleDateString("ru-RU"):"—")+"</td></tr>").join("");
-    target.innerHTML=(truncated?"<p class=\"notice\">В этой группе больше 500 учащихся; показаны первые 500.</p>":"")+(filtered.length?"<p class=\"muted\">Показано: "+filtered.length+" из "+rows.length+"</p><div class="analytics-table"><table><thead><tr><th>Учащийся</th><th>Email</th><th>Внешний ID</th><th>В группе с</th></tr></thead><tbody>"+table+"</tbody></table></div> :"<div class=\"empty\"><strong>Ничего не найдено</strong><span>Измените запрос поиска или проверьте список группы.</span></div>");
+    target.innerHTML=(truncated?"<p class=\"notice\">В этой группе больше 500 учащихся; показаны первые 500.</p>":"")+(filtered.length?"<p class=\"muted\">Показано: "+filtered.length+" из "+rows.length+"</p><div class=\"analytics-table\"><table><thead><tr><th>Учащийся</th><th>Email</th><th>Внешний ID</th><th>В группе с</th></tr></thead><tbody>"+table+"</tbody></table></div>":"<div class=\"empty\"><strong>Ничего не найдено</strong><span>Измените запрос поиска или проверьте список группы.</span></div>");
   };
   search.addEventListener("input",draw);
   form.addEventListener("submit",async e=>{
