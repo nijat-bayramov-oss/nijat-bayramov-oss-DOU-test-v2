@@ -150,6 +150,25 @@ export const listGroups = onCall(async (request) => {
     .map((d) => ({ groupId: d.id, name: d.data().name as string, teacherUids: d.data().teacherUids ?? [], joined: joinedIds.includes(d.id) })) };
 });
 
+export const listStudents = onCall(async(request)=>{
+  const orgId=inputOrg(request.data),uid=request.auth?.uid;
+  const member=await requireTeacher(orgId,uid);
+  const groupId=clean(request.data?.groupId,120);
+  if(!groupId)throw new HttpsError("invalid-argument","Выберите группу.");
+  const scoped=await requireGroupScope(orgId,groupId,uid!,String(member.role));
+  if(scoped.group.status!=="active")throw new HttpsError("failed-precondition","Группа архивирована.");
+  const groupMembers=await db.collection("orgs/"+orgId+"/groups/"+groupId+"/members")
+    .where("status","==","active").limit(500).get();
+  const profiles=await Promise.all(groupMembers.docs.map(d=>db.doc("orgs/"+orgId+"/students/"+d.id).get()));
+  const students=groupMembers.docs.map((d,i)=>{
+    const profile=profiles[i].data()??{};
+    return {studentUid:d.id,displayName:clean(profile.displayName,120)||"Без имени",
+      email:clean(profile.email,254),externalId:clean(profile.externalId,100),
+      joinedAt:d.data().joinedAt?.toDate?.().toISOString?.()??null};
+  }).sort((x,y)=>x.displayName.localeCompare(y.displayName,"ru"));
+  return {groupId,students,truncated:groupMembers.size===500};
+});
+
 export const listGroupRequests = onCall(async (request) => {
   const orgId = inputOrg(request.data);
   const uid = request.auth?.uid;
