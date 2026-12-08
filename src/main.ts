@@ -214,15 +214,16 @@ function renderAttempt(user:User,member:Membership,examId:string,started:{attemp
   let saveTimer:number|undefined;let saveQueue=Promise.resolve();
   const saveStatus=root.querySelector<HTMLElement>("#save-status");
   form.addEventListener("change",()=>{if(!started.deadlineAt)return;if(saveTimer)window.clearTimeout(saveTimer);saveTimer=window.setTimeout(()=>{saveStatus!.textContent="Сохраняем…";saveQueue=call("saveAttemptProgress",{examId,attemptId:started.attemptId,answers:collectAnswers()}).then(()=>{saveStatus!.textContent="Сохранено";}).catch(()=>{saveStatus!.textContent="Нет связи: ответ может не сохраниться";});},500);});
+  let timerId:number|undefined;
   const submitAttempt=async(timedOut=false)=>{
-    const submit=form.querySelector<HTMLButtonElement>(".submit-attempt")!;if(submit.disabled)return;submit.disabled=true;submit.textContent="Проверяем…";
+    const submit=form.querySelector<HTMLButtonElement>(".submit-attempt")!;if(submit.disabled)return;submit.disabled=true;submit.textContent="Проверяем…";if(timerId)window.clearInterval(timerId);
     if(saveTimer)window.clearTimeout(saveTimer);
     if(!timedOut){saveQueue=call("saveAttemptProgress",{examId,attemptId:started.attemptId,answers:collectAnswers()}).then(()=>undefined).catch(()=>undefined);await saveQueue;}
     try{const result=await call<{examId:string;attemptId:string;answers:Record<string,unknown>},{score:number;maxScore:number;counted:boolean;timedOut:boolean}>("submitAttempt",{examId,attemptId:started.attemptId,answers:collectAnswers()});notice=`${result.timedOut?"Время истекло. ":""}Попытка завершена: ${result.score} из ${result.maxScore} баллов. ${result.counted?"Она учитывается в результате.":"Политика выбора результата будет применена преподавателем."}`;active="Экзамены";void renderDashboard(user,member);}
     catch{submit.disabled=false;submit.textContent="Повторить отправку";notice="Не удалось отправить ответы. Проверьте соединение и повторите отправку.";}
   };
   form.addEventListener("submit",event=>{event.preventDefault();void submitAttempt(false);});
-  if(started.deadlineAt){const deadline=Date.parse(started.deadlineAt),label=root.querySelector<HTMLElement>("#timer-value")!;const tick=()=>{const remaining=Math.max(0,deadline-Date.now());label.textContent=`${String(Math.floor(remaining/60000)).padStart(2,"0")}:${String(Math.floor(remaining%60000/1000)).padStart(2,"0")}`;if(remaining===0){form.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement|HTMLButtonElement>("input,select,textarea,button").forEach(el=>{if(el.type!=="submit")el.disabled=true;});void submitAttempt(true);}};tick();window.setInterval(tick,1000);}
+  if(started.deadlineAt){const deadline=Date.parse(started.deadlineAt),label=root.querySelector<HTMLElement>("#timer-value")!;const tick=()=>{const remaining=Math.max(0,deadline-Date.now());label.textContent=`${String(Math.floor(remaining/60000)).padStart(2,"0")}:${String(Math.floor(remaining%60000/1000)).padStart(2,"0")}`;if(remaining===0){form.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement|HTMLButtonElement>("input,select,textarea,button").forEach(el=>{if(el.type!=="submit")el.disabled=true;});void submitAttempt(true);}};tick();timerId=window.setInterval(tick,1000);}
 }
 async function requestsPage(user:User,member:Membership) {
   const {requests}=await call<{},{requests:RequestRow[]}>("listGroupRequests",{});
