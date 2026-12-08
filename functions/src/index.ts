@@ -664,8 +664,27 @@ export const importStudents = onCall(async(request)=>{
     throw new HttpsError("invalid-argument","Импортируйте от 1 до 200 строк и передайте ключ операции.");
   const importId=hashKey(`${uid}:${idempotencyKey}`).slice(0,40);
   const importRef=db.doc(`orgs/${orgId}/imports/${importId}`);
-  const previous=await importRef.get();
-  if(previous.exists)return previous.data()?.summary;
+  const payloadHash=hashKey(JSON.stringify(rows));
+  const filename=clean(request.data?.filename,120)||"import.xlsx";
+  const claim=await db.runTransaction(async tx=>{
+    const previous=await tx.get(importRef),now=Date.now();
+    if(previous.exists){
+      const data=previous.data()!;
+      if(data.payloadHash&&data.payloadHash!==payloadHash)
+        throw new HttpsError("already-exists","Ключ операции уже использован для другого файла.");
+      if(data.summary&&data.status!=="processing")return {completed:true,summary:data.summary};
+      const leaseUntil=data.leaseUntil?.toMillis?.() as number|undefined;
+      if(data.status==="processing"&&leaseUntil&&leaseUntil>now)
+        throw new HttpsError("aborted","Этот импорт уже выполняется. Повторите позже.");
+      tx.update(importRef,{createdBy:uid,filename,payloadHash,status:"processing",
+        leaseUntil:new Date(now+60*60*1000),updatedAt:FieldValue.serverTimestamp()});
+      return {completed:false,summary:null};
+    }
+    tx.create(importRef,{createdBy:uid,filename,payloadHash,status:"processing",
+      leaseUntil:new Date(now+60*60*1000),createdAt:FieldValue.serverTimestamp()});
+    return {completed:false,summary:null};
+  });
+  if(claim.completed)return claim.summary;
   const seen=new Set<string>(),report:Array<{row:number;status:"created"|"updated"|"skipped"|"error";studentUid?:string;message?:string}>=[];
   let created=0,updated=0,skipped=0,errors=0;
   for(let i=0;i<rows.length;i++){
@@ -707,9 +726,9 @@ export const importStudents = onCall(async(request)=>{
     }catch(e){errors++;report.push({row:i+2,status:"error",message:e instanceof Error?e.message:"Не удалось обработать строку."});}
   }
   const summary={importId,total:rows.length,created,updated,skipped,errors,rows:report};
-  await importRef.create({createdBy:uid,filename:clean(request.data?.filename,120)||"import.xlsx",
+  await importRef.update({
     status:errors?"completed_with_errors":"completed",counts:{total:rows.length,created,updated,skipped,errors},
-    summary,createdAt:FieldValue.serverTimestamp(),completedAt:FieldValue.serverTimestamp()});
+    summary,leaseUntil:null,completedAt:FieldValue.serverTimestamp(),updatedAt:FieldValue.serverTimestamp()});
   await db.collection(`orgs/${orgId}/audit`).add({actorUid:uid,action:"students.imported",entityType:"import",entityId:importId,timestamp:FieldValue.serverTimestamp(),metadata:{total:rows.length,created,updated,skipped,errors}});
   return summary;
 });

@@ -99,7 +99,7 @@ async function examAuthoringPage(user:User,member:Membership) {
 }
 async function importPage(user:User,member:Membership) {
   const {groups}=await call<{},{groups:Group[]}>("listGroups",{});
-  let headers:string[]=[],rows:unknown[][]=[],fileName="";
+  let headers:string[]=[],rows:unknown[][]=[],fileName="",importKeyPayload="",idempotencyKey="";
   const body=`<section class="panel"><h2>Импорт учащихся</h2><p class="muted">Загрузите XLSX/XLS до 10 МБ и сопоставьте столбцы. Принимается до 200 строк за один импорт. Пароли и файлы не отправляются; передаются только подтверждённые строки.</p><p class="notice">Для защиты от дублей в каждой строке укажите email или внешний ID. Совпадение только по ФИО не объединяется автоматически.</p><label class="file-drop">Выберите Excel-файл<input id="xlsx-file" type="file" accept=".xlsx,.xls" /></label><div id="import-mapping"></div></section>`;
   shell(user,member,body,navTeacher);
   const input=root.querySelector<HTMLInputElement>("#xlsx-file")!;
@@ -113,7 +113,7 @@ async function importPage(user:User,member:Membership) {
       if(matrix.length<2){notice="В файле нет строк с данными.";void renderDashboard(user,member);return;}
       headers=(matrix[0]??[]).map((x,i)=>String(x||`Столбец ${i+1}`).trim());
       rows=matrix.slice(1).filter(row=>row.some(cell=>String(cell??"").trim()));
-      fileName=file.name;
+      fileName=file.name;importKeyPayload="";idempotencyKey="";
       if(rows.length>200){notice="В файле больше 200 строк. Разделите список на несколько файлов.";void renderDashboard(user,member);return;}
       showMapping();
     }catch{notice="Не удалось прочитать Excel. Сохраните файл как .xlsx и попробуйте снова.";void renderDashboard(user,member);}
@@ -144,9 +144,9 @@ async function importPage(user:User,member:Membership) {
       });
       const badGroup=mapped.find((x,i)=>mapping.groupName&&String((rows as unknown[][])[i][Number(mapping.groupName)]??"").trim()&&!x.groupId);
       if(badGroup){notice="Исправьте названия групп в файле или уберите сопоставление этой колонки.";showMapping();return;}
-      const button=target.querySelector<HTMLButtonElement>("#confirm-import")!;button.disabled=true;button.textContent="Импортируем…";
+      const button=target.querySelector<HTMLButtonElement>("#confirm-import")!;const payloadKey=JSON.stringify({fileName,rows:mapped});if(payloadKey!==importKeyPayload){importKeyPayload=payloadKey;idempotencyKey=crypto.randomUUID();}button.disabled=true;button.textContent="Импортируем…";
       try{
-        const result=await call<{rows:typeof mapped;filename:string;idempotencyKey:string},{created:number;updated:number;skipped:number;errors:number;rows:Array<{row:number;status:string;message?:string}>}>("importStudents",{rows:mapped,filename:fileName,idempotencyKey:crypto.randomUUID()});
+        const result=await call<{rows:typeof mapped;filename:string;idempotencyKey:string},{created:number;updated:number;skipped:number;errors:number;rows:Array<{row:number;status:string;message?:string}>}>("importStudents",{rows:mapped,filename:fileName,idempotencyKey});
         target.innerHTML=`<div class="import-result"><h3>Импорт завершён</h3><div class="metric-grid">${[["Создано",result.created],["Обновлено",result.updated],["Пропущено",result.skipped],["Ошибки",result.errors]].map(([k,v])=>`<article class="metric"><span>${k}</span><strong>${v}</strong></article>`).join("")}</div><div class="analytics-table"><table><thead><tr><th>Строка</th><th>Статус</th><th>Комментарий</th></tr></thead><tbody>${result.rows.filter(x=>x.status==="error"||x.status==="skipped").map(x=>`<tr><td>${x.row}</td><td>${esc(x.status)}</td><td>${esc(x.message??"")}</td></tr>`).join("")}</tbody></table></div></div>`;
       }catch{button.disabled=false;button.textContent="Повторить импорт";notice="Импорт не завершён. Проверьте права, данные и доступность backend."; }
     });
