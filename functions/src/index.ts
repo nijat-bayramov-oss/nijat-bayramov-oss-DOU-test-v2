@@ -361,7 +361,7 @@ export const startAttempt = onCall(async (request) => {
     const durationMinutes=Math.max(0,Math.min(360,Number(policy.durationMinutes)||0));
     const deadlineMillis=durationMinutes?now+durationMinutes*60_000:null;
     tx.create(attemptRef,{
-      studentUid:uid,groupIdAtStart:groupId,attemptNo,status:"in_progress",
+      orgId,studentUid:uid,groupIdAtStart:groupId,attemptNo,status:"in_progress",
       startedAt:FieldValue.serverTimestamp(),deadlineAt:deadlineMillis?new Date(deadlineMillis):null,examRevisionId:revisionId,
       answers:{},score:null,maxScore:null,counted:false,idempotencyKey,
       questionSnapshot:questions,safeQuestions
@@ -497,6 +497,26 @@ export const publishExam = onCall(async(request)=>{
       publishedAt:FieldValue.serverTimestamp(),updatedAt:FieldValue.serverTimestamp()});
   });
   return {examId,revisionId,questionCount:questions.length};
+});
+
+export const listMyResults = onCall(async(request)=>{
+  const orgId=inputOrg(request.data),uid=request.auth?.uid;
+  const member=await requireMember(orgId,uid);
+  if(member.role!=="student")throw new HttpsError("permission-denied","История доступна учащемуся.");
+  const snap=await db.collectionGroup("attempts").where("orgId","==",orgId)
+    .where("studentUid","==",uid).where("status","==","submitted")
+    .orderBy("submittedAt","desc").limit(500).get();
+  const examRefs=[...new Map(snap.docs.map(d=>[d.ref.parent.parent!.path,d.ref.parent.parent!])).values()];
+  const examSnaps=await Promise.all(examRefs.map(ref=>ref.get()));
+  const titles=new Map(examRefs.map((ref,i)=>[ref.id,clean(examSnaps[i].data()?.title,160)||"Экзамен"]));
+  const results=snap.docs.map(d=>{
+    const data=d.data(),examRef=d.ref.parent.parent!;
+    return {attemptId:d.id,examId:examRef.id,examTitle:titles.get(examRef.id),
+      attemptNo:Number(data.attemptNo)||0,score:Number(data.score)||0,maxScore:Number(data.maxScore)||0,
+      counted:data.counted===true,groupIdAtStart:String(data.groupIdAtStart??""),
+      submittedAt:data.submittedAt?.toDate?.().toISOString?.()??null};
+  });
+  return {results,truncated:snap.size===500};
 });
 
 export const listExams = onCall(async(request)=>{
