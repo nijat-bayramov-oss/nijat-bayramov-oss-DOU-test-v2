@@ -228,6 +228,29 @@ function renderAttempt(user:User,member:Membership,examId:string,started:{attemp
   form.addEventListener("submit",event=>{event.preventDefault();void submitAttempt(false);});
   if(started.deadlineAt){const deadline=Date.parse(started.deadlineAt),label=root.querySelector<HTMLElement>("#timer-value")!;const tick=()=>{const remaining=Math.max(0,deadline-Date.now());label.textContent=`${String(Math.floor(remaining/60000)).padStart(2,"0")}:${String(Math.floor(remaining%60000/1000)).padStart(2,"0")}`;if(remaining===0){form.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement|HTMLButtonElement>("input,select,textarea,button").forEach(el=>{if(el.type!=="submit")el.disabled=true;});void submitAttempt(true);}};tick();timerId=window.setInterval(tick,1000);}
 }
+async function studentsPage(user:User,member:Membership) {
+  const {groups}=await call<{},{groups:Group[]}>("listGroups",{});
+  let rows:Array<{studentUid:string;displayName:string;email:string;externalId:string;joinedAt:string|null}>=[];
+  const options=groups.map(g=>"<option value=\""+esc(g.groupId)+"\">"+esc(g.name)+"</option>").join("");
+  const body="<section class=\"panel\"><div class=\"panel-head\"><div><h2>Список учащихся</h2><p class=\"muted\">Данные доступны только в пределах назначенных вам групп.</p></div></div><form id=\"student-filter\" class=\"filter-grid\"><label>Группа<select name=\"groupId\" required><option value=\">Выберите группу</option>"+options+"</select></label><button>Загрузить список</button></form><label class=\"roster-search\">Поиск<input id=\"student-search\" type=\"search\" placeholder=\"ФИО, email или внешний ID\" /></label><div id=\"roster-results\"><div class=\"empty\"><strong>Выберите группу</strong><span>Список учащихся загрузится после выбора группы.</span></div></div></section>";
+  shell(user,member,body,navTeacher);
+  const form=root.querySelector<HTMLFormElement>("#student-filter")!;
+  const target=root.querySelector<HTMLDivElement>("#roster-results")!;
+  const search=root.querySelector<HTMLInputElement>("#student-search")!;
+  const draw=()=>{
+    const term=search.value.trim().toLocaleLowerCase("ru-RU");
+    const filtered=rows.filter(x=>(x.displayName+" "+x.email+" "+x.externalId).toLocaleLowerCase("ru-RU").includes(term));
+    const table=filtered.map(x=>"<tr><td>"+esc(x.displayName)+"</td><td>"+esc(x.email||"—")+"</td><td>"+esc(x.externalId||"—")+"</td><td>"+esc(x.joinedAt?new Date(x.joinedAt).toLocaleDateString("ru-RU"):"—")+"</td></tr>").join("");
+    target.innerHTML=filtered.length?"<p class=\"muted\">Показано: "+filtered.length+" из "+rows.length+"</p><div class=\"analytics-table\"><table><thead><tr><th>Учащийся</th><th>Email</th><th>Внешний ID</th><th>В группе с</th></tr></thead><tbody>"+table+"</tbody></table></div>":"<div class=\"empty\"><strong>Ничего не найдено</strong><span>Измените запрос поиска или проверьте список группы.</span></div>";
+  };
+  search.addEventListener("input",draw);
+  form.addEventListener("submit",async e=>{
+    e.preventDefault();const groupId=String(new FormData(form).get("groupId")||"");
+    target.innerHTML="<p class=\"muted\">Загружаем список…</p>";
+    try{const data=await call<{groupId:string},{students:Array<{studentUid:string;displayName:string;email:string;externalId:string;joinedAt:string|null}>;truncated:boolean}>("listStudents",{groupId});rows=data.students;draw();if(data.truncated)notice="Показаны первые 500 учащихся. Для полной выгрузки используйте экспорт списков.";}
+    catch{target.innerHTML="<p class=\"error\">Не удалось загрузить список этой группы.</p>";}
+  });
+}
 async function requestsPage(user:User,member:Membership) {
   const {requests}=await call<{},{requests:RequestRow[]}>("listGroupRequests",{});
   const teacher=["owner","admin","teacher"].includes(member.role);
@@ -239,6 +262,7 @@ async function renderDashboard(user:User,member:Membership) {
   const teacher=["owner","admin","teacher"].includes(member.role);
   if(!teacher&&member.role!=="student"){root.innerHTML=`<main class="login"><h1>Нет доступа</h1><p class="muted">Роль этой учётной записи не поддерживается.</p><button id="logout">Выйти</button></main>`;root.querySelector("#logout")!.addEventListener("click",()=>signOut(auth!));return;}
   if(active==="Группы"){try{await groupsPage(user,member);}catch{notice="Не удалось загрузить группы из staging.";shell(user,member,empty("Ошибка загрузки","Проверьте Cloud Functions и доступ к staging."),teacher?navTeacher:["Группы","Заявки"]);}return;}
+  if(active==="Учащиеся"&&teacher){try{await studentsPage(user,member);}catch{shell(user,member,empty("Список недоступен","Проверьте доступ к группам и staging."),navTeacher);}return;}
   if(active==="Заявки"){try{await requestsPage(user,member);}catch{shell(user,member,empty("Ошибка загрузки","Проверьте Cloud Functions и доступ к staging."),teacher?navTeacher:["Группы","Заявки","Экзамены"]);}return;}
   if(active==="Экзамены"&&teacher){try{await examAuthoringPage(user,member);}catch{shell(user,member,empty("Конструктор недоступен","Проверьте доступ к группам и staging."),navTeacher);}return;}
   if(active==="Импорт Excel"&&teacher){try{await importPage(user,member);}catch{shell(user,member,empty("Импорт недоступен","Проверьте доступ к группам и staging."),navTeacher);}return;}
