@@ -188,6 +188,41 @@ export const listGroupRequests = onCall(async (request) => {
 });
 
 
+export const listMembers = onCall(async(request)=>{
+  const orgId=inputOrg(request.data),uid=request.auth?.uid;
+  const actor=await requireTeacher(orgId,uid);
+  if(!["owner","admin"].includes(String(actor.role)))throw new HttpsError("permission-denied","Управлять ролями могут владелец и администратор.");
+  const snap=await db.collection("orgs/"+orgId+"/members").where("status","==","active").limit(500).get();
+  const members=snap.docs.map(d=>({uid:d.id,displayName:clean(d.data().displayName,120)||d.id.slice(0,10),role:String(d.data().role)}))
+    .sort((a,b)=>a.displayName.localeCompare(b.displayName,"ru"));
+  return {members,truncated:snap.size===500};
+});
+
+export const setMemberRole = onCall(async(request)=>{
+  const orgId=inputOrg(request.data),uid=request.auth?.uid;
+  const actor=await requireTeacher(orgId,uid);
+  const targetUid=clean(request.data?.targetUid,128),role=clean(request.data?.role,20);
+  if(!["owner","admin"].includes(String(actor.role)))throw new HttpsError("permission-denied","Назначать роли могут владелец и администратор.");
+  if(!targetUid||targetUid===uid||!["student","teacher","admin"].includes(role))
+    throw new HttpsError("invalid-argument","Некорректная цель или роль.");
+  if(actor.role==="admin"&&role==="admin")
+    throw new HttpsError("permission-denied","Администратор не может назначать роль администратора.");
+  const targetRef=db.doc("orgs/"+orgId+"/members/"+targetUid);
+  const auditRef=db.collection("orgs/"+orgId+"/audit").doc();
+  await db.runTransaction(async tx=>{
+    const target=await tx.get(targetRef);
+    if(!target.exists||target.data()?.status!=="active")throw new HttpsError("not-found","Активный участник не найден.");
+    const oldRole=String(target.data()?.role);
+    if(oldRole==="owner")throw new HttpsError("permission-denied","Роль владельца нельзя изменить.");
+    if(actor.role==="admin"&&oldRole==="admin")
+      throw new HttpsError("permission-denied","Администратор не может изменять роль другого администратора.");
+    tx.update(targetRef,{role,updatedAt:FieldValue.serverTimestamp()});
+    tx.create(auditRef,{actorUid:uid,action:"member.role-changed",entityType:"member",entityId:targetUid,
+      timestamp:FieldValue.serverTimestamp(),metadata:{from:oldRole,to:role}});
+  });
+  return {targetUid,role};
+});
+
 export const listTeachers = onCall(async (request) => {
   const orgId = inputOrg(request.data);
   await requireMember(orgId, request.auth?.uid);
