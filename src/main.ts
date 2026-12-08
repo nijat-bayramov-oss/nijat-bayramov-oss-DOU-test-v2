@@ -175,6 +175,28 @@ async function analyticsPage(user:User,member:Membership) {
       if(Array.isArray(data.history)){extra=`<h3>История попыток</h3><div class="analytics-table"><table><thead><tr><th>№</th><th>Баллы</th><th>Учтена</th><th>Дата</th>${data.selection==="teacher_selected"?"<th>Действие</th>":""}</tr></thead><tbody>${(data.history as Array<{attemptId:string;attemptNo:number;score:number;maxScore:number;counted:boolean;submittedAt:string|null}>).map(x=>`<tr><td>${x.attemptNo}</td><td>${x.score}/${x.maxScore}</td><td>${x.counted?"Да":"Нет"}</td><td>${esc(x.submittedAt??"—")}</td>${data.selection==="teacher_selected"?`<td>${x.counted?"Учтена":`<button class="choose-counted" data-select-attempt="${esc(x.attemptId)}">Учитывать</button>`}</td>`:""}</tr>`).join("")}</tbody></table></div>`;}
       if(Array.isArray(data.responseDistribution)){extra=`<h3>Ответы на вопрос · верно ${data.correctRate}%</h3><div class="analytics-bars">${(data.responseDistribution as Array<{answer:unknown;count:number}>).map(x=>{const text=JSON.stringify(x.answer);return `<div class="bar-row"><span>${esc(text.length>32?text.slice(0,32)+"…":text)}</span><div><i style="width:${Math.max(3,Math.min(100,Number(x.count)*100/Math.max(1,Number(data.questionAttempts))))}%"></i></div><b>${x.count}</b></div>`;}).join("")}</div>`;}
       target.innerHTML=`<div class="metric-grid">${metrics.map(([k,v])=>`<article class="metric"><span>${esc(String(k))}</span><strong>${esc(String(v??"—"))}</strong></article>`).join("")}</div>${extra}${data.truncated?"<p class='notice'>Показана выборка до 1000 попыток; уточните период или экзамен.</p>":""}`;
+      const exportButton=document.createElement("button");
+      exportButton.type="button";exportButton.className="analytics-export";exportButton.textContent="Скачать XLSX";
+      target.prepend(exportButton);
+      exportButton.addEventListener("click",()=>{
+        const workbook=XLSX.utils.book_new();
+        const summaryRows:Array<Array<string|number|boolean>>=[["Показатель","Значение"],["Экзамен",String(data.title??"")],["Срез",String(data.scope??"")],...metrics.map(([key,value])=>[String(key),String(value??"—")])];
+        if(data.truncated===true)summaryRows.push(["Примечание","Показаны не все попытки; уточните фильтр."]);
+        XLSX.utils.book_append_sheet(workbook,XLSX.utils.aoa_to_sheet(summaryRows),"Сводка");
+        if(Array.isArray(data.studentsList)){
+          const rows=data.studentsList as Array<{studentUid:string;attempts:number;bestScore:number}>;
+          XLSX.utils.book_append_sheet(workbook,XLSX.utils.aoa_to_sheet([["UID учащегося","Попытки","Лучший балл"],...rows.map(x=>[x.studentUid,x.attempts,x.bestScore])]),"Учащиеся");
+        }
+        if(Array.isArray(data.history)){
+          const rows=data.history as Array<{attemptNo:number;score:number;maxScore:number;counted:boolean;submittedAt:string|null}>;
+          XLSX.utils.book_append_sheet(workbook,XLSX.utils.aoa_to_sheet([["№ попытки","Баллы","Максимум","Учтена","Дата"],...rows.map(x=>[x.attemptNo,x.score,x.maxScore,x.counted?"Да":"Нет",x.submittedAt??""])]),"Попытки");
+        }
+        if(Array.isArray(data.responseDistribution)){
+          const rows=data.responseDistribution as Array<{answer:unknown;count:number}>;
+          XLSX.utils.book_append_sheet(workbook,XLSX.utils.aoa_to_sheet([["Ответ","Количество"],...rows.map(x=>[JSON.stringify(x.answer),x.count])]),"Ответы");
+        }
+        XLSX.writeFile(workbook,"analytics-"+String(data.examId)+"-"+String(data.scope)+".xlsx");
+      });
     }catch{target.innerHTML='<p class="error">Нет доступа к этому срезу или данные пока недоступны.</p>';}
   });
 }
