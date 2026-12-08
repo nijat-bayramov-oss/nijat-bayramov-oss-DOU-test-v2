@@ -213,7 +213,7 @@ function renderAttempt(user:User,member:Membership,examId:string,started:{attemp
   }return answers;};
   let saveTimer:number|undefined;let saveQueue=Promise.resolve();
   const saveStatus=root.querySelector<HTMLElement>("#save-status");
-  form.addEventListener("change",()=>{if(!started.deadlineAt)return;if(saveTimer)window.clearTimeout(saveTimer);saveTimer=window.setTimeout(()=>{saveStatus!.textContent="Сохраняем…";saveQueue=call("saveAttemptProgress",{examId,attemptId:started.attemptId,answers:collectAnswers()}).then(()=>{saveStatus!.textContent="Сохранено";}).catch(()=>{saveStatus!.textContent="Нет связи: ответ может не сохраниться";});},500);});
+  form.addEventListener("change",()=>{if(saveTimer)window.clearTimeout(saveTimer);saveTimer=window.setTimeout(()=>{saveStatus!.textContent="Сохраняем…";saveQueue=call("saveAttemptProgress",{examId,attemptId:started.attemptId,answers:collectAnswers()}).then(()=>{saveStatus!.textContent="Сохранено";}).catch(()=>{saveStatus!.textContent="Нет связи: ответ может не сохраниться";});},500);});
   let timerId:number|undefined;
   const submitAttempt=async(timedOut=false)=>{
     const submit=form.querySelector<HTMLButtonElement>(".submit-attempt")!;if(submit.disabled)return;submit.disabled=true;submit.textContent="Проверяем…";if(timerId)window.clearInterval(timerId);
