@@ -553,12 +553,12 @@ export const getAnalytics = onCall(async(request)=>{
   if(scope==="question"&&!clean(request.data?.questionId,120))throw new HttpsError("invalid-argument","Не указан вопрос.");
 
   const dateStart=clean(request.data?.dateStart,10),dateEnd=clean(request.data?.dateEnd,10);
-  const datePattern=/^\\d{4}-\\d{2}-\\d{2}$/;
+  const datePattern=/^\d{4}-\d{2}-\d{2}$/;
   if((dateStart&&!datePattern.test(dateStart))||(dateEnd&&!datePattern.test(dateEnd)))
     throw new HttpsError("invalid-argument","Укажите корректный период.");
   const from=dateStart?new Date(dateStart+"T00:00:00.000Z"):null;
   const to=dateEnd?new Date(dateEnd+"T23:59:59.999Z"):null;
-  if((from&&!Number.isFinite(from.getTime()))||(to&&!Number.isFinite(to.getTime()))||(from&&to&&from>to))
+  if((from&&(!Number.isFinite(from.getTime())||from.toISOString().slice(0,10)!==dateStart))||(to&&(!Number.isFinite(to.getTime())||to.toISOString().slice(0,10)!==dateEnd))||(from&&to&&from>to))
     throw new HttpsError("invalid-argument","Начало периода должно быть не позже конца.");
   if(allowedGroups&&allowedGroups.length>30)
     throw new HttpsError("resource-exhausted","Уточните группу: общая аналитика поддерживает до 30 назначенных групп за запрос.");
