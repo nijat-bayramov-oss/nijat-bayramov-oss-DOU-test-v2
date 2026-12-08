@@ -537,7 +537,12 @@ export const listAttempts = onCall(async(request)=>{
     allowedGroups=[groupId];
   }
   if(!allowedGroups.length)throw new HttpsError("permission-denied","Нет доступа к группам этого экзамена.");
-  const snap=await db.collection("orgs/"+orgId+"/exams/"+examId+"/attempts").orderBy("startedAt","desc").limit(500).get();
+  if(allowedGroups.length>30)throw new HttpsError("resource-exhausted","Выберите одну группу: в одном запросе можно просмотреть до 30 групп.");
+  const attemptsRef=db.collection("orgs/"+orgId+"/exams/"+examId+"/attempts");
+  let attemptsQuery=attemptsRef;
+  if(allowedGroups.length===1)attemptsQuery=attemptsQuery.where("groupIdAtStart","==",allowedGroups[0]) as typeof attemptsRef;
+  else attemptsQuery=attemptsQuery.where("groupIdAtStart","in",allowedGroups) as typeof attemptsRef;
+  const snap=await attemptsQuery.orderBy("startedAt","desc").limit(500).get();
   const selected=snap.docs.filter(d=>{
     const data=d.data();
     return allowedGroups.includes(String(data.groupIdAtStart))&&["submitted","in_progress"].includes(String(data.status));
