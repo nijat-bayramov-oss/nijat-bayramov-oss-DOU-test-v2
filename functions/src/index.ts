@@ -719,7 +719,7 @@ export const importStudents = onCall(async(request)=>{
     if(!displayName){report.push({row:i+2,status:"error",message:"Не указано ФИО."});errors++;continue;}
     if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){report.push({row:i+2,status:"error",message:"Некорректный email."});errors++;continue;}
     if(!email&&!externalId){report.push({row:i+2,status:"error",message:"Укажите email или внешний ID для защиты от дублей."});errors++;continue;}
-    if(groupId){try{await requireGroupScope(orgId,groupId,uid!,String(member.role));}catch{report.push({row:i+2,status:"error",message:"Группа недоступна для вашего аккаунта."});errors++;continue;}}
+    if(groupId){try{const scoped=await requireGroupScope(orgId,groupId,uid!,String(member.role));if(scoped.group.status!=="active")throw new HttpsError("failed-precondition","Группа архивирована.");}catch{report.push({row:i+2,status:"error",message:"Группа недоступна или архивирована."});errors++;continue;}}
     const keys=[email?hashKey(`email:${email}`):"",externalId?hashKey(`external:${externalId}`):""].filter(Boolean);
     if(keys.some(key=>seen.has(key))){report.push({row:i+2,status:"skipped",message:"Повтор этой записи в файле."});skipped++;continue;}
     keys.forEach(key=>seen.add(key));
