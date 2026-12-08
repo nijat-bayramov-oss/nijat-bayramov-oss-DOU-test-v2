@@ -234,7 +234,7 @@ async function accessPage(user:User,member:Membership) {
   const owner=member.role==="owner";
   const options=(current:string,disabled:boolean)=>{
     const roles=owner?["owner","admin","teacher","student"]:["admin","teacher","student"];
-    return "<select data-member-role="+"\"\"+" disabled="+(disabled?"disabled":"")+">"+roles.map(role=>"<option value=\""+role+"\""+(current===role?" selected":"")+">"+({owner:"Владелец",admin:"Администратор",teacher:"Преподаватель",student:"Учащийся"}[role])+"</option>").join("")+"</select>";
+    return "<select data-member-role "+(disabled?"disabled":"")+">"+roles.map(role=>"<option value=\""+role+"\""+(current===role?" selected":"")+">"+({owner:"Владелец",admin:"Администратор",teacher:"Преподаватель",student:"Учащийся"}[role])+"</option>").join("")+"</select>";
   };
   const rows=members.map(m=>{
     const immutable=m.role==="owner"||m.uid===user.uid||(member.role==="admin"&&m.role==="admin");
