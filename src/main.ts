@@ -12,6 +12,7 @@ type RequestRow = { requestId:string; proposedName:string; status:string; studen
 type Teacher = { uid:string; displayName:string; role:string };
 const functions = firebaseReady ? getFunctions() : undefined;
 const navTeacher = ["Обзор", "Группы", "Заявки", "Учащиеся", "Попытки", "Аналитика", "Импорт Excel", "Экзамены"];
+const navStudent = ["Группы","Заявки","Экзамены","Мои результаты"];
 let active = "Обзор";
 let notice = "";
 
@@ -58,7 +59,7 @@ async function groupsPage(user:User,member:Membership) {
   const form=isTeacher?`<form id="create-group" class="inline-form"><label>Новая группа<input name="name" maxlength="120" required placeholder="Например, Учебная группа 1" /></label><button>Создать группу</button></form>`:
   `<form id="request-group" class="inline-form"><label>Предложить группу<input name="proposedName" maxlength="120" required placeholder="Введите название" /></label><label>Преподаватель<select name="reviewerTeacherUid" required><option value="">Загрузка списка…</option></select></label><button>Отправить на согласование</button></form>`;
   const body=`<section class="panel"><div class="panel-head"><div><h2>${isTeacher?"Мои группы":"Доступные группы"}</h2><p class="muted">${isTeacher?"Группы, назначенные вашей роли.":"Выберите существующую либо отправьте предложение преподавателю."}</p></div></div>${form}<div class="group-list">${groups.length?groups.map(g=>`<article class="group-row"><span class="group-symbol">Г</span><div><strong>${esc(g.name)}</strong><small>Активная группа</small></div>${isTeacher?`<div class="actions"><span class="badge">${esc(g.groupId.slice(0,7))}</span><button type="button" class="secondary" data-archive-group="${esc(g.groupId)}">Архивировать</button></div>`:g.joined?`<span class="badge">Вы состоите</span>`:`<button type="button" data-join-group="${esc(g.groupId)}">Присоединиться</button>`}</article>`).join(""):`<div class="empty"><strong>Активных групп пока нет</strong><span>Создайте группу или отправьте заявку преподавателю.</span></div>`}</div></section>`;
-  shell(user,member,body,isTeacher?navTeacher:["Группы","Заявки"]);
+  shell(user,member,body,isTeacher?navTeacher:navStudent);
   root.querySelectorAll<HTMLButtonElement>("[data-archive-group]").forEach(b=>b.addEventListener("click",async()=>{if(!window.confirm("Архивировать группу? История и результаты сохранятся, новые участники и попытки будут заблокированы."))return;try{await call("archiveGroup",{groupId:b.dataset.archiveGroup});notice="Группа архивирована, история сохранена.";void renderDashboard(user,member);}catch{notice="Не удалось архивировать группу.";void renderDashboard(user,member);}}));
   root.querySelectorAll<HTMLButtonElement>("[data-save-teachers]").forEach(b=>b.addEventListener("click",async()=>{const groupId=b.dataset.saveTeachers!;const select=root.querySelector<HTMLSelectElement>(`[data-teachers-for="${CSS.escape(groupId)}"]`)!;const teacherUids=[...select.selectedOptions].map(o=>o.value);try{await call("assignGroupTeachers",{groupId,teacherUids});notice="Состав преподавателей сохранён.";void renderDashboard(user,member);}catch{notice="Не удалось сохранить состав. Проверьте роли преподавателей.";void renderDashboard(user,member);}}));
   if(!isTeacher)root.querySelectorAll<HTMLButtonElement>("[data-join-group]").forEach(b=>b.addEventListener("click",async()=>{try{await call("joinGroup",{groupId:b.dataset.joinGroup});notice="Вы присоединились к группе.";void renderDashboard(user,member);}catch{notice="Не удалось выбрать группу.";void renderDashboard(user,member);}}));
@@ -209,6 +210,12 @@ async function analyticsPage(user:User,member:Membership) {
     }catch{target.innerHTML='<p class="error">Нет доступа к этому срезу или данные пока недоступны.</p>';}
   });
 }
+async function myResultsPage(user:User,member:Membership) {
+  const {results,truncated}=await call<{},{results:Array<{attemptId:string;examId:string;examTitle:string;attemptNo:number;score:number;maxScore:number;counted:boolean;submittedAt:string|null}>;truncated:boolean}>("listMyResults",{});
+  const rows=results.map(x=>"<tr><td>"+esc(x.examTitle)+"</td><td>"+x.attemptNo+"</td><td>"+x.score+" / "+x.maxScore+"</td><td>"+(x.counted?"Учитывается":"Не учитывается")+"</td><td>"+esc(x.submittedAt?new Date(x.submittedAt).toLocaleString("ru-RU"):"—")+"</td></tr>").join("");
+  const body="<section class=\"panel\"><div class=\"panel-head\"><div><h2>Мои результаты</h2><p class=\"muted\">Сохраняются результаты всех завершённых попыток, включая закрытые экзамены.</p></div></div>"+(truncated?"<p class=\"notice\">Показаны 500 последних попыток.</p>":"")+(results.length?"<div class=\"analytics-table\"><table><thead><tr><th>Экзамен</th><th>Попытка</th><th>Баллы</th><th>Учитывается</th><th>Дата</th></tr></thead><tbody>"+rows+"</tbody></table></div>":"<div class=\"empty\"><strong>Результатов пока нет</strong><span>После завершения экзамена результат появится здесь.</span></div>")+"</section>";
+  shell(user,member,body,navStudent);
+}
 async function examPage(user:User,member:Membership) {
   const [{exams},{groups}]=await Promise.all([
     call<{},{exams:Array<{examId:string;title:string;groupIds:string[];attemptPolicy:{maxAttempts:number|null;selection:string}}}>("listExams",{}),
@@ -220,7 +227,7 @@ async function examPage(user:User,member:Membership) {
     if(!available.length)return "";
     return `<article class="panel exam-card"><div><p class="eyebrow">ЭКЗАМЕН</p><h2>${esc(exam.title)}</h2><p class="muted">Попытки: ${exam.attemptPolicy.maxAttempts===null?"без ограничения":String(exam.attemptPolicy.maxAttempts)} · учитывается: ${esc(exam.attemptPolicy.selection)}</p></div><label>Группа<select data-group-for="${esc(exam.examId)}">${available.map(g=>`<option value="${esc(g.groupId)}">${esc(g.name)}</option>`).join("")}</select></label><button data-start-exam="${esc(exam.examId)}">Начать попытку</button></article>`;
   }).join("")}</div>`:empty("Доступных экзаменов пока нет","Когда преподаватель опубликует экзамен для вашей группы, он появится здесь.");
-  shell(user,member,body,["Группы","Заявки","Экзамены"]);
+  shell(user,member,body,navStudent);
   root.querySelectorAll<HTMLButtonElement>("[data-start-exam]").forEach(button=>button.addEventListener("click",async()=>{
     const examId=button.dataset.startExam!,groupId=root.querySelector<HTMLSelectElement>(`[data-group-for="${CSS.escape(examId)}"]`)!.value;
     try{
@@ -350,7 +357,7 @@ async function requestsPage(user:User,member:Membership) {
   const {requests}=await call<{},{requests:RequestRow[]}>("listGroupRequests",{});
   const teacher=["owner","admin","teacher"].includes(member.role);
   const body=requests.length?`<section class="panel"><div class="request-list">${requests.map(r=>`<article class="request-row"><div><strong>${esc(r.proposedName)}</strong><small>${teacher?"Учащийся "+esc(r.studentUid.slice(0,8)):"Статус: "+esc(r.status)}</small></div>${teacher?`<div class="actions"><button data-action="approve" data-id="${esc(r.requestId)}">Одобрить</button><button class="secondary" data-action="reject" data-id="${esc(r.requestId)}">Отклонить</button></div>`:`<span class="badge">${esc(r.status==="pending"?"На рассмотрении":r.status==="approved"?"Одобрена":"Отклонена")}</span>`}</article>`).join("")}</div></section>`:empty(teacher?"Новых заявок нет":"Заявок пока нет",teacher?"Направленные вам предложения появятся здесь.":"Отправьте предложение на странице «Группы».");
-  shell(user,member,body,teacher?navTeacher:["Группы","Заявки"]);
+  shell(user,member,body,teacher?navTeacher:navStudent);
   root.querySelectorAll<HTMLButtonElement>("[data-action]").forEach(b=>b.addEventListener("click",async()=>{try{await call("decideGroupRequest",{requestId:b.dataset.id,action:b.dataset.action});notice=b.dataset.action==="approve"?"Заявка одобрена, учащийся добавлен в группу.":"Заявка отклонена.";void renderDashboard(user,member);}catch{notice="Не удалось обработать заявку.";void renderDashboard(user,member);}}));
 }
 async function renderDashboard(user:User,member:Membership) {
@@ -360,12 +367,13 @@ async function renderDashboard(user:User,member:Membership) {
   if(active==="Учащиеся"&&teacher){try{await studentsPage(user,member);}catch{shell(user,member,empty("Список недоступен","Проверьте доступ к группам и staging."),navTeacher);}return;}
   if(active==="Попытки"&&teacher){try{await attemptsPage(user,member);}catch{shell(user,member,empty("Журнал недоступен","Проверьте доступ к экзаменам и staging."),navTeacher);}return;}
   if(active==="Доступы"&&["owner","admin"].includes(member.role)){try{await accessPage(user,member);}catch{shell(user,member,empty("Управление недоступно","Нужны права владельца или администратора."),navTeacher);}return;}
-  if(active==="Заявки"){try{await requestsPage(user,member);}catch{shell(user,member,empty("Ошибка загрузки","Проверьте Cloud Functions и доступ к staging."),teacher?navTeacher:["Группы","Заявки","Экзамены"]);}return;}
+  if(active==="Заявки"){try{await requestsPage(user,member);}catch{shell(user,member,empty("Ошибка загрузки","Проверьте Cloud Functions и доступ к staging."),teacher?navTeacher:navStudent);}return;}
   if(active==="Экзамены"&&teacher){try{await examAuthoringPage(user,member);}catch{shell(user,member,empty("Конструктор недоступен","Проверьте доступ к группам и staging."),navTeacher);}return;}
   if(active==="Импорт Excel"&&teacher){try{await importPage(user,member);}catch{shell(user,member,empty("Импорт недоступен","Проверьте доступ к группам и staging."),navTeacher);}return;}
   if(active==="Аналитика"&&teacher){try{await analyticsPage(user,member);}catch{shell(user,member,empty("Аналитика недоступна","Проверьте доступ к экзаменам и группам."),navTeacher);}return;}
+  if(active==="Мои результаты"&&member.role==="student"){try{await myResultsPage(user,member);}catch{shell(user,member,empty("Результаты недоступны","Проверьте соединение и доступ к staging."),navStudent);}return;}
   if(active==="Экзамены"&&member.role==="student"){try{await examPage(user,member);}catch{shell(user,member,empty("Ошибка загрузки","Проверьте Cloud Functions и доступ к staging."),["Группы","Заявки","Экзамены"]);}return;}
-  const navItems=teacher?navTeacher:["Группы","Заявки","Экзамены"]; if(!navItems.includes(active))active=navItems[0];
+  const navItems=teacher?navTeacher:navStudent; if(!navItems.includes(active))active=navItems[0];
   const body=active==="Обзор"?`<section class="welcome"><div><p class="eyebrow light">DOU-TEST · 2.0</p><h2>Добро пожаловать, ${esc((member.displayName||"пользователь").split(" ")[0])}</h2><p>${teacher?"Управляйте группами и заявками учащихся.":"Выберите группу или проверьте статус своей заявки."}</p></div><div class="welcome-icon">✦</div></section><section class="cards"><article class="metric"><span>Активные группы</span><strong>—</strong><small>Откройте раздел «Группы»</small></article><article class="metric"><span>Заявки</span><strong>—</strong><small>Статус обновляется при открытии раздела</small></article><article class="metric"><span>Попытки</span><strong>—</strong><small>Экзамены будут подключены следующим этапом</small></article></section>`:empty("Раздел "+active,"Этот этап ещё не реализован.");
   shell(user,member,body,navItems);
 }
