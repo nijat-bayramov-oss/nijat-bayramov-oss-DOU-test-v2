@@ -327,8 +327,16 @@ async function studentsPage(user:User,member:Membership) {
   const draw=()=>{
     const term=search.value.trim().toLocaleLowerCase("ru-RU");
     const filtered=rows.filter(x=>(x.displayName+" "+x.email+" "+x.externalId).toLocaleLowerCase("ru-RU").includes(term));
-    const table=filtered.map(x=>"<tr><td>"+esc(x.displayName)+"</td><td>"+esc(x.email||"—")+"</td><td>"+esc(x.externalId||"—")+"</td><td>"+esc(x.joinedAt?new Date(x.joinedAt).toLocaleDateString("ru-RU"):"—")+"</td></tr>").join("");
-    target.innerHTML=(truncated?"<p class=\"notice\">В этой группе больше 500 учащихся; показаны первые 500.</p>":"")+(filtered.length?"<p class=\"muted\">Показано: "+filtered.length+" из "+rows.length+"</p><div class=\"analytics-table\"><table><thead><tr><th>Учащийся</th><th>Email</th><th>Внешний ID</th><th>В группе с</th></tr></thead><tbody>"+table+"</tbody></table></div>":"<div class=\"empty\"><strong>Ничего не найдено</strong><span>Измените запрос поиска или проверьте список группы.</span></div>");
+    const table=filtered.map(x=>"<tr><td>"+esc(x.displayName)+"</td><td>"+esc(x.email||"—")+"</td><td>"+esc(x.externalId||"—")+"</td><td>"+esc(x.joinedAt?new Date(x.joinedAt).toLocaleDateString("ru-RU"):"—")+"</td><td><button type=\"button\" class=\"secondary\" data-remove-student=\""+esc(x.studentUid)+"\">Исключить</button></td></tr>").join("");
+    target.innerHTML=(truncated?"<p class=\"notice\">В этой группе больше 500 учащихся; показаны первые 500.</p>":"")+(filtered.length?"<p class=\"muted\">Показано: "+filtered.length+" из "+rows.length+"</p><div class=\"analytics-table\"><table><thead><tr><th>Учащийся</th><th>Email</th><th>Внешний ID</th><th>В группе с</th><th>Действие</th></tr></thead><tbody>"+table+"</tbody></table></div>":"<div class=\"empty\"><strong>Ничего не найдено</strong><span>Измените запрос поиска или проверьте список группы.</span></div>");
+    target.querySelectorAll<HTMLButtonElement>("[data-remove-student]").forEach(button=>button.addEventListener("click",async()=>{
+      const groupId=String(new FormData(form).get("groupId")||""),studentUid=button.dataset.removeStudent!;
+      if(!window.confirm("Исключить учащегося из группы? История его прошлых попыток сохранится."))return;
+      button.disabled=true;button.textContent="Исключаем…";
+      try{await call("removeStudentFromGroup",{groupId,studentUid});rows=rows.filter(x=>x.studentUid!==studentUid);draw();const message=document.createElement("p");message.className="notice";message.textContent="Учащийся исключён; история результатов сохранена.";target.prepend(message);}
+      catch{button.disabled=false;button.textContent="Повторить";const message=document.createElement("p");message.className="error";message.textContent="Не удалось исключить учащегося.";target.prepend(message);}
+    }));
+
   };
   search.addEventListener("input",draw);
   form.addEventListener("submit",async e=>{
