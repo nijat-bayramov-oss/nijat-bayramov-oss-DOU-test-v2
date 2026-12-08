@@ -835,11 +835,16 @@ export const assignGroupTeachers = onCall(async(request)=>{
 export const listQuestionBank = onCall(async(request)=>{
   const orgId=inputOrg(request.data),uid=request.auth?.uid;
   const member=await requireTeacher(orgId,uid);
+  const allowedGroupIds=new Set<string>();
+  if(member.role==="teacher"){
+    const assigned=await db.collection("orgs/"+orgId+"/groups").where("teacherUids","array-contains",uid).get();
+    assigned.docs.filter(d=>d.data().status==="active").forEach(d=>allowedGroupIds.add(d.id));
+  }
   const snap=await db.collection("orgs/"+orgId+"/questionBank").orderBy("updatedAt","desc").limit(200).get();
   const visible=snap.docs.filter(d=>{
     if(["owner","admin"].includes(String(member.role)))return true;
     const data=d.data(),shared=(data.groupIds as string[]|undefined)??[];
-    return data.createdBy===uid||shared.some(id=>(data.teacherUids as string[]|undefined)?.includes(uid!)===true);
+    return data.createdBy===uid||shared.some(id=>allowedGroupIds.has(id));
   }).map(d=>({questionId:d.id,...d.data()}));
   return {questions:visible};
 });
@@ -852,7 +857,7 @@ export const saveQuestionToBank = onCall(async(request)=>{
     .map((x:unknown)=>clean(x,120)).filter(Boolean))] as string[];
   if(!question||!question.id||!question.type||!clean(question.question,2000)||groupIds.length>20)
     throw new HttpsError("invalid-argument","Проверьте текст задания и область доступа.");
-  for(const groupId of groupIds)await requireGroupScope(orgId,groupId,uid!,String(member.role));
+  for(const groupId of groupIds){const scoped=await requireGroupScope(orgId,groupId,uid!,String(member.role));if(scoped.group.status!=="active")throw new HttpsError("failed-precondition","Нельзя делиться заданием через архивную группу.");}
   const id=hashKey(uid+":"+JSON.stringify(question)).slice(0,40);
   const ref=db.doc("orgs/"+orgId+"/questionBank/"+id);
   const teacherGroups=await Promise.all(groupIds.map(async groupId=>{
