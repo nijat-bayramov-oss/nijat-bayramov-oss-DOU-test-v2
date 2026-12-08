@@ -42,12 +42,18 @@ export const createGroup = onCall(async (request) => {
   const normalizedName = normalized(name);
   const existing = await db.collection(`orgs/${orgId}/groups`).where("normalizedName", "==", normalizedName).limit(1).get();
   if (!existing.empty) throw new HttpsError("already-exists", "Группа с таким названием уже существует.");
-  const ref = db.collection(`orgs/${orgId}/groups`).doc();
+  const ref = db.collection(`orgs/${orgId}/groups`).doc(hashKey("group:"+normalizedName).slice(0,40));
   const uid = request.auth!.uid;
-  await ref.create({
-    name, normalizedName, status: "active", ownerTeacherUid: uid, teacherUids: [uid],
-    createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp()
-  });
+  try {
+    await ref.create({
+      name, normalizedName, status: "active", ownerTeacherUid: uid, teacherUids: [uid],
+      createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp()
+    });
+  } catch (error) {
+    const code=(error as {code?:unknown})?.code;
+    if(code==="already-exists"||code===6)throw new HttpsError("already-exists","Группа с таким названием уже существует.");
+    throw error;
+  }
   await db.collection(`orgs/${orgId}/audit`).add({
     actorUid: uid, action: "group.created", entityType: "group", entityId: ref.id,
     timestamp: FieldValue.serverTimestamp()
@@ -103,7 +109,8 @@ export const decideGroupRequest = onCall(async (request) => {
       if (scoped.group.status !== "active") throw new HttpsError("failed-precondition", "Группа архивирована.");
     } else {
       const name = reqData.proposedName as string;
-      targetRef = db.collection(`orgs/${orgId}/groups`).doc();
+      const normalizedName=String(reqData.normalizedName??normalized(name));
+      targetRef = db.collection(`orgs/${orgId}/groups`).doc(hashKey("group:"+normalizedName).slice(0,40));
       newGroupData = {
         name, normalizedName: reqData.normalizedName, status: "active",
         ownerTeacherUid: request.auth!.uid, teacherUids: [request.auth!.uid],
@@ -113,7 +120,9 @@ export const decideGroupRequest = onCall(async (request) => {
   }
   await db.runTransaction(async (tx) => {
     const fresh = await tx.get(reqRef);
+    const duplicateGroups = targetRef && newGroupData ? await tx.get(db.collection(`orgs/${orgId}/groups`).where("normalizedName","==",String(newGroupData.normalizedName)).limit(1)) : null;
     if (!fresh.exists || fresh.data()?.status !== "pending") throw new HttpsError("aborted", "Заявка уже обработана.");
+    if (duplicateGroups && !duplicateGroups.empty) throw new HttpsError("already-exists", "Группа с таким названием уже создана. Одобрите заявку в существующую группу.");
     if (targetRef && newGroupData) tx.create(targetRef, newGroupData);
     tx.update(reqRef, {
       status: action === "approve" ? "approved" : "rejected",
