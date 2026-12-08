@@ -69,7 +69,7 @@ async function groupsPage(user:User,member:Membership) {
 async function examAuthoringPage(user:User,member:Membership) {
   const {groups}=await call<{},{groups:Group[]}>("listGroups",{});
   let questions:Array<Record<string,unknown>>=[];
-  const body=`<section class="panel"><div class="panel-head"><div><h2>Новый экзамен</h2><p class="muted">Опубликованная версия вопросов сохраняется как неизменяемый снимок.</p></div></div><form id="exam-meta" class="author-form"><label>Название экзамена<input name="title" maxlength="160" required /></label><label>Группы<select name="groupIds" multiple required size="4">${groups.map(g=>`<option value="${esc(g.groupId)}">${esc(g.name)}</option>`).join("")}</select></label><div class="attempt-policy"><label>Максимум попыток<input name="maxAttempts" type="number" min="1" max="20" value="1" /></label><label>Какую попытку учитывать<select name="selection"><option value="best">Лучший балл</option><option value="latest">Последняя</option><option value="first">Первая</option><option value="teacher_selected">Выберет преподаватель</option></select></label></div></form></section>
+  const body=`<section class="panel"><div class="panel-head"><div><h2>Новый экзамен</h2><p class="muted">Опубликованная версия вопросов сохраняется как неизменяемый снимок.</p></div></div><form id="exam-meta" class="author-form"><label>Название экзамена<input name="title" maxlength="160" required /></label><label>Группы<select name="groupIds" multiple required size="4">${groups.map(g=>`<option value="${esc(g.groupId)}">${esc(g.name)}</option>`).join("")}</select></label><div class="attempt-policy"><label>Максимум попыток<input name="maxAttempts" type="number" min="1" max="20" value="1" /></label><label>Время (минуты, 0 — без ограничения)<input name="durationMinutes" type="number" min="0" max="360" value="30" /></label><label>Какую попытку учитывать<select name="selection"><option value="best">Лучший балл</option><option value="latest">Последняя</option><option value="first">Первая</option><option value="teacher_selected">Выберет преподаватель</option></select></label></div></form></section>
   <section class="panel question-editor"><h2>Конструктор заданий</h2><form id="question-draft" class="author-form"><label>Тип задания<select name="type"><option value="single">Один вариант</option><option value="multiple">Несколько вариантов</option><option value="case">Ситуационная задача</option><option value="input">Точный ввод</option><option value="matching">Соответствие</option></select></label><label>Текст задания<textarea name="question" required rows="3"></textarea></label><label>Баллы<input name="points" type="number" min="1" max="100" value="1" required /></label><label data-author-options>Варианты ответа, по одному на строке<textarea name="options" rows="4" placeholder="Вариант 1&#10;Вариант 2&#10;Вариант 3"></textarea></label><label data-author-correct>Индексы правильных вариантов (с нуля)<input name="correct" placeholder="0 или 0,2" /></label><label data-author-values>Допустимые точные ответы, через ;<input name="correctValues" placeholder="значение 1; значение 2" /></label><label data-author-pairs>Пары в формате «слева -> справа», по одной на строке<textarea name="pairs" rows="4"></textarea></label><button>Добавить задание</button></form><div id="question-list" class="draft-question-list"></div><button id="publish-exam" class="publish-exam" disabled>Опубликовать экзамен</button></section>`;
   shell(user,member,body,navTeacher);
   const draft=root.querySelector<HTMLFormElement>("#question-draft")!;
@@ -88,7 +88,7 @@ async function examAuthoringPage(user:User,member:Membership) {
     const meta=new FormData(root.querySelector<HTMLFormElement>("#exam-meta")!);const title=String(meta.get("title")||"").trim();const groups=[...root.querySelector<HTMLSelectElement>('[name="groupIds"]')!.selectedOptions].map(o=>o.value);
     if(title.length<2||!groups.length){notice="Укажите название и выберите хотя бы одну группу.";return;}
     publish.disabled=true;publish.textContent="Публикуем…";
-    try{const {examId}=await call<{title:string;groupIds:string[]},{examId:string}>("createExam",{title,groupIds:groups});await call("publishExam",{examId,questionSnapshot:questions,attemptPolicy:{maxAttempts:meta.get("maxAttempts")===""?null:Number(meta.get("maxAttempts")),selection:String(meta.get("selection"))}});notice="Экзамен опубликован для выбранных групп.";active="Экзамены";void renderDashboard(user,member);}
+    try{const {examId}=await call<{title:string;groupIds:string[]},{examId:string}>("createExam",{title,groupIds:groups});await call("publishExam",{examId,questionSnapshot:questions,attemptPolicy:{maxAttempts:meta.get("maxAttempts")===""?null:Number(meta.get("maxAttempts")),durationMinutes:Number(meta.get("durationMinutes"))||0,selection:String(meta.get("selection"))}});notice="Экзамен опубликован для выбранных групп.";active="Экзамены";void renderDashboard(user,member);}
     catch{publish.disabled=false;publish.textContent="Повторить публикацию";notice="Не удалось опубликовать. Проверьте группы, вопросы и Cloud Functions.";}
   });
 }
@@ -189,14 +189,14 @@ async function examPage(user:User,member:Membership) {
   root.querySelectorAll<HTMLButtonElement>("[data-start-exam]").forEach(button=>button.addEventListener("click",async()=>{
     const examId=button.dataset.startExam!,groupId=root.querySelector<HTMLSelectElement>(`[data-group-for="${CSS.escape(examId)}"]`)!.value;
     try{
-      const started=await call<{examId:string;groupId:string;idempotencyKey:string},{attemptId:string;attemptNo:number;questions:Array<{id:string;type:string;points:number;question:string;options?:string[];pairs?:Array<{left:string}>}>}>("startAttempt",{examId,groupId,idempotencyKey:crypto.randomUUID()});
+      const started=await call<{examId:string;groupId:string;idempotencyKey:string},{attemptId:string;attemptNo:number;deadlineAt:string|null;questions:Array<{id:string;type:string;points:number;question:string;options?:string[];pairs?:Array<{left:string}>}>}>("startAttempt",{examId,groupId,idempotencyKey:crypto.randomUUID()});
       renderAttempt(user,member,examId,started);
     }catch{notice="Не удалось начать попытку. Возможно, лимит исчерпан или экзамен закрыт.";void renderDashboard(user,member);}
   }));
 }
-function renderAttempt(user:User,member:Membership,examId:string,started:{attemptId:string;attemptNo:number;questions:Array<{id:string;type:string;points:number;question:string;options?:string[];pairs?:Array<{left:string}>}>}) {
+function renderAttempt(user:User,member:Membership,examId:string,started:{attemptId:string;attemptNo:number;deadlineAt:string|null;questions:Array<{id:string;type:string;points:number;question:string;options?:string[];pairs?:Array<{left:string}>}>}) {
   const questions=started.questions;
-  const body=`<form id="attempt-form" class="attempt-form"><div class="panel"><p class="eyebrow">ПОПЫТКА №${started.attemptNo}</p><h2>Внимательно прочитайте задания</h2><p class="muted">Ответы проверяются сервером. После отправки изменить их нельзя.</p></div>${questions.map((q,i)=>{
+  const body=`<form id="attempt-form" class="attempt-form"><div class="panel attempt-heading"><div><p class="eyebrow">ПОПЫТКА №${started.attemptNo}</p><h2>Внимательно прочитайте задания</h2><p class="muted">Ответы автоматически сохраняются. После отправки изменить их нельзя.</p><p id="save-status" class="muted">Ответы ещё не менялись</p></div>${started.deadlineAt?`<div class="timer-box"><span>ОСТАЛОСЬ</span><strong id="timer-value">--:--</strong></div>`:""}</div>${questions.map((q,i)=>{
     let field="";
     if(q.type==="single"||q.type==="multiple"||q.type==="case")field=(q.options??[]).map((option,index)=>`<label class="answer"><input type="${q.type==="single"?"radio":"checkbox"}" name="q-${esc(q.id)}" value="${index}"/><span>${esc(option)}</span></label>`).join("");
     else if(q.type==="input")field=`<input name="q-${esc(q.id)}" type="text" required />`;
@@ -204,18 +204,25 @@ function renderAttempt(user:User,member:Membership,examId:string,started:{attemp
     return `<section class="panel question"><p class="eyebrow">ЗАДАНИЕ ${i+1} · ${q.points} Б.</p><h3>${esc(q.question)}</h3><div class="answer-list">${field}</div></section>`;
   }).join("")}<button class="submit-attempt">Завершить и отправить</button></form>`;
   shell(user,member,body,["Группы","Заявки","Экзамены"]);
-  root.querySelector<HTMLFormElement>("#attempt-form")!.addEventListener("submit",async event=>{
-    event.preventDefault();const form=event.currentTarget as HTMLFormElement;const answers:Record<string,unknown>={};
-    for(const q of questions){
-      if(q.type==="multiple"||q.type==="case")answers[q.id]=[...form.querySelectorAll<HTMLInputElement>(`[name="q-${CSS.escape(q.id)}"]:checked`)].map(x=>Number(x.value));
-      else if(q.type==="single")answers[q.id]=Number(new FormData(form).get(`q-${q.id}`));
-      else if(q.type==="input")answers[q.id]=new FormData(form).get(`q-${q.id}`);
-      else if(q.type==="matching"){const pairs:Record<string,string>={};(q.pairs??[]).forEach((_,i)=>pairs[String(i)]=String(new FormData(form).get(`q-${q.id}-${i}`)??""));answers[q.id]=pairs;}
-    }
-    const submit=form.querySelector<HTMLButtonElement>(".submit-attempt")!;submit.disabled=true;submit.textContent="Проверяем…";
-    try{const result=await call<{examId:string;attemptId:string;answers:Record<string,unknown>},{score:number;maxScore:number;counted:boolean}>("submitAttempt",{examId,attemptId:started.attemptId,answers});notice=`Попытка завершена: ${result.score} из ${result.maxScore} баллов. ${result.counted?"Она учитывается в результате.":"Политика выбора результата будет применена преподавателем."}`;active="Экзамены";void renderDashboard(user,member);}
+  const form=root.querySelector<HTMLFormElement>("#attempt-form")!;
+  const collectAnswers=()=>{const answers:Record<string,unknown>={};for(const q of questions){
+    if(q.type==="multiple"||q.type==="case")answers[q.id]=[...form.querySelectorAll<HTMLInputElement>(`[name="q-${CSS.escape(q.id)}"]:checked`)].map(x=>Number(x.value));
+    else if(q.type==="single"){const value=new FormData(form).get(`q-${q.id}`);if(value!==null)answers[q.id]=Number(value);}
+    else if(q.type==="input")answers[q.id]=new FormData(form).get(`q-${q.id}`);
+    else if(q.type==="matching"){const pairs:Record<string,string>={};(q.pairs??[]).forEach((_,i)=>pairs[String(i)]=String(new FormData(form).get(`q-${q.id}-${i}`)??""));answers[q.id]=pairs;}
+  }return answers;};
+  let saveTimer:number|undefined;let saveQueue=Promise.resolve();
+  const saveStatus=root.querySelector<HTMLElement>("#save-status");
+  form.addEventListener("change",()=>{if(!started.deadlineAt)return;if(saveTimer)window.clearTimeout(saveTimer);saveTimer=window.setTimeout(()=>{saveStatus!.textContent="Сохраняем…";saveQueue=call("saveAttemptProgress",{examId,attemptId:started.attemptId,answers:collectAnswers()}).then(()=>{saveStatus!.textContent="Сохранено";}).catch(()=>{saveStatus!.textContent="Нет связи: ответ может не сохраниться";});},500);});
+  const submitAttempt=async(timedOut=false)=>{
+    const submit=form.querySelector<HTMLButtonElement>(".submit-attempt")!;if(submit.disabled)return;submit.disabled=true;submit.textContent="Проверяем…";
+    if(saveTimer)window.clearTimeout(saveTimer);
+    if(!timedOut){saveQueue=call("saveAttemptProgress",{examId,attemptId:started.attemptId,answers:collectAnswers()}).then(()=>undefined).catch(()=>undefined);await saveQueue;}
+    try{const result=await call<{examId:string;attemptId:string;answers:Record<string,unknown>},{score:number;maxScore:number;counted:boolean;timedOut:boolean}>("submitAttempt",{examId,attemptId:started.attemptId,answers:collectAnswers()});notice=`${result.timedOut?"Время истекло. ":""}Попытка завершена: ${result.score} из ${result.maxScore} баллов. ${result.counted?"Она учитывается в результате.":"Политика выбора результата будет применена преподавателем."}`;active="Экзамены";void renderDashboard(user,member);}
     catch{submit.disabled=false;submit.textContent="Повторить отправку";notice="Не удалось отправить ответы. Проверьте соединение и повторите отправку.";}
-  });
+  };
+  form.addEventListener("submit",event=>{event.preventDefault();void submitAttempt(false);});
+  if(started.deadlineAt){const deadline=Date.parse(started.deadlineAt),label=root.querySelector<HTMLElement>("#timer-value")!;const tick=()=>{const remaining=Math.max(0,deadline-Date.now());label.textContent=`${String(Math.floor(remaining/60000)).padStart(2,"0")}:${String(Math.floor(remaining%60000/1000)).padStart(2,"0")}`;if(remaining===0){form.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement|HTMLButtonElement>("input,select,textarea,button").forEach(el=>{if(el.type!=="submit")el.disabled=true;});void submitAttempt(true);}};tick();window.setInterval(tick,1000);}
 }
 async function requestsPage(user:User,member:Membership) {
   const {requests}=await call<{},{requests:RequestRow[]}>("listGroupRequests",{});
