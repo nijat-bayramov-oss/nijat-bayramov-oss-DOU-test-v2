@@ -61,6 +61,27 @@ export const createGroup = onCall(async (request) => {
   return { groupId: ref.id, name, role: member.role };
 });
 
+export const archiveGroup = onCall(async(request)=>{
+  const orgId=inputOrg(request.data),uid=request.auth?.uid;
+  const member=await requireTeacher(orgId,uid);
+  const groupId=clean(request.data?.groupId,120);
+  if(!groupId)throw new HttpsError("invalid-argument","Выберите группу.");
+  const scoped=await requireGroupScope(orgId,groupId,uid!,String(member.role));
+  const auditRef=db.collection("orgs/"+orgId+"/audit").doc();
+  const result=await db.runTransaction(async tx=>{
+    const fresh=await tx.get(scoped.ref);
+    if(!fresh.exists)throw new HttpsError("not-found","Группа не найдена.");
+    const data=fresh.data()!;
+    if(member.role==="teacher"&&!(data.teacherUids as string[]|undefined)?.includes(uid!))
+      throw new HttpsError("permission-denied","Группа больше не назначена преподавателю.");
+    if(data.status==="archived")return {archived:true};
+    tx.update(scoped.ref,{status:"archived",archivedAt:FieldValue.serverTimestamp(),archivedBy:uid,updatedAt:FieldValue.serverTimestamp()});
+    tx.create(auditRef,{actorUid:uid,action:"group.archived",entityType:"group",entityId:groupId,timestamp:FieldValue.serverTimestamp()});
+    return {archived:true};
+  });
+  return {groupId,...result};
+});
+
 export const submitGroupRequest = onCall(async (request) => {
   const orgId = inputOrg(request.data);
   const uid = request.auth?.uid;
@@ -287,16 +308,18 @@ export const startAttempt = onCall(async (request) => {
   const idempotencyKey = clean(request.data?.idempotencyKey, 120);
   if (!examId || !groupId || idempotencyKey.length < 12) throw new HttpsError("invalid-argument", "Не хватает данных для начала попытки.");
   const membershipRef = db.doc(`orgs/${orgId}/groups/${groupId}/members/${uid}`);
+  const officialGroupRef = db.doc(`orgs/${orgId}/groups/${groupId}`);
   const examRef = db.doc(`orgs/${orgId}/exams/${examId}`);
   const counterRef = db.doc(`orgs/${orgId}/exams/${examId}/attemptCounters/${uid}`);
   const attemptId = hashKey(`${uid}:${idempotencyKey}`).slice(0, 40);
   const attemptRef = db.doc(`orgs/${orgId}/exams/${examId}/attempts/${attemptId}`);
   const result = await db.runTransaction(async tx => {
-    const [existing,groupSnap,examSnap,counterSnap] = await Promise.all([
-      tx.get(attemptRef),tx.get(membershipRef),tx.get(examRef),tx.get(counterRef)
+    const [existing,groupSnap,officialGroupSnap,examSnap,counterSnap] = await Promise.all([
+      tx.get(attemptRef),tx.get(membershipRef),tx.get(officialGroupRef),tx.get(examRef),tx.get(counterRef)
     ]);
     if (existing.exists) return { attemptId, attemptNo: existing.data()?.attemptNo as number, questions: existing.data()?.safeQuestions ?? [], deadlineAt: existing.data()?.deadlineAt?.toDate?.().toISOString?.() ?? null };
     if (!groupSnap.exists || groupSnap.data()?.status!=="active") throw new HttpsError("permission-denied","Учащийся не состоит в выбранной группе.");
+    if (!officialGroupSnap.exists || officialGroupSnap.data()?.status!=="active") throw new HttpsError("failed-precondition","Группа архивирована и больше не принимает попытки.");
     if (!(examSnap.data()?.groupIds as string[] | undefined)?.includes(groupId)) throw new HttpsError("permission-denied","Экзамен не назначен выбранной группе.");
     if (!examSnap.exists || examSnap.data()?.status!=="published") throw new HttpsError("failed-precondition","Экзамен сейчас недоступен.");
     const exam=examSnap.data()!, policy=exam.settings?.attemptPolicy ?? {allowed:true,maxAttempts:1,selection:"best"};
