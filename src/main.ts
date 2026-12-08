@@ -43,7 +43,8 @@ async function call<TIn extends object,TOut>(name:string,data:TIn):Promise<TOut>
   const fn=httpsCallable<TIn,TOut>(functions!,name); return (await fn({...data,orgId} as TIn)).data;
 }
 function shell(user:User,member:Membership,body:string,navItems:string[]) {
-  root.innerHTML = `<div class="layout"><aside class="sidebar"><a class="brand" href="#"><span class="brand-mark small">ДОУ</span><span>Контроль знаний<small>Версия 2.0</small></span></a><div class="nav-label">РАБОЧЕЕ ПРОСТРАНСТВО</div><nav>${navItems.map(n=>`<button class="nav-item ${active===n?"selected":""}" data-page="${esc(n)}">${esc(n)}</button>`).join("")}</nav><div class="profile"><div class="avatar">${esc((member.displayName||user.email||"П").slice(0,1).toUpperCase())}</div><div class="profile-text"><strong>${esc(member.displayName||user.email||"Пользователь")}</strong><small>${esc(member.role)}</small></div><button id="logout" class="logout" title="Выйти">↗</button></div></aside><main class="content"><header><div><p class="eyebrow">УЧЕБНОЕ ПРОСТРАНСТВО</p><h1>${esc(active)}</h1></div><span class="badge">Staging</span></header>${notice?`<div class="notice">${esc(notice)}</div>`:""}${body}<footer>Тестовая среда · ${esc(orgId)}</footer></main></div>`;
+  const visibleNav=["owner","admin"].includes(member.role)?[...new Set([...navItems,"Доступы"])]:navItems;
+  root.innerHTML = `<div class="layout"><aside class="sidebar"><a class="brand" href="#"><span class="brand-mark small">ДОУ</span><span>Контроль знаний<small>Версия 2.0</small></span></a><div class="nav-label">РАБОЧЕЕ ПРОСТРАНСТВО</div><nav>${visibleNav.map(n=>`<button class="nav-item ${active===n?"selected":""}" data-page="${esc(n)}">${esc(n)}</button>`).join("")}</nav><div class="profile"><div class="avatar">${esc((member.displayName||user.email||"П").slice(0,1).toUpperCase())}</div><div class="profile-text"><strong>${esc(member.displayName||user.email||"Пользователь")}</strong><small>${esc(member.role)}</small></div><button id="logout" class="logout" title="Выйти">↗</button></div></aside><main class="content"><header><div><p class="eyebrow">УЧЕБНОЕ ПРОСТРАНСТВО</p><h1>${esc(active)}</h1></div><span class="badge">Staging</span></header>${notice?`<div class="notice">${esc(notice)}</div>`:""}${body}<footer>Тестовая среда · ${esc(orgId)}</footer></main></div>`;
   root.querySelectorAll<HTMLButtonElement>("[data-page]").forEach(b=>b.addEventListener("click",()=>{active=b.dataset.page!;notice="";void renderDashboard(user,member);}));
   root.querySelector("#logout")!.addEventListener("click",()=>signOut(auth!));
 }
@@ -228,6 +229,26 @@ function renderAttempt(user:User,member:Membership,examId:string,started:{attemp
   form.addEventListener("submit",event=>{event.preventDefault();void submitAttempt(false);});
   if(started.deadlineAt){const deadline=Date.parse(started.deadlineAt),label=root.querySelector<HTMLElement>("#timer-value")!;const tick=()=>{const remaining=Math.max(0,deadline-Date.now());label.textContent=`${String(Math.floor(remaining/60000)).padStart(2,"0")}:${String(Math.floor(remaining%60000/1000)).padStart(2,"0")}`;if(remaining===0){form.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement|HTMLButtonElement>("input,select,textarea,button").forEach(el=>{if(el.type!=="submit")el.disabled=true;});void submitAttempt(true);}};tick();timerId=window.setInterval(tick,1000);}
 }
+async function accessPage(user:User,member:Membership) {
+  const {members,truncated}=await call<{},{members:Array<{uid:string;displayName:string;role:string}>;truncated:boolean}>("listMembers",{});
+  const owner=member.role==="owner";
+  const options=(current:string,disabled:boolean)=>{
+    const roles=owner?["owner","admin","teacher","student"]:["admin","teacher","student"];
+    return "<select data-member-role="+"\"\"+" disabled="+(disabled?"disabled":"")+">"+roles.map(role=>"<option value=\""+role+"\""+(current===role?" selected":"")+">"+({owner:"Владелец",admin:"Администратор",teacher:"Преподаватель",student:"Учащийся"}[role])+"</option>").join("")+"</select>";
+  };
+  const rows=members.map(m=>{
+    const immutable=m.role==="owner"||m.uid===user.uid||(member.role==="admin"&&m.role==="admin");
+    return "<tr><td>"+esc(m.displayName)+"<small class=\"table-sub\">"+esc(m.uid)+"</small></td><td>"+options(m.role,immutable)+"</td><td><button data-set-role=\""+esc(m.uid)+"\" "+(immutable?"disabled":"")+">Сохранить роль</button></td></tr>";
+  }).join("");
+  const body="<section class=\"panel\"><div class=\"panel-head\"><div><h2>Участники и роли</h2><p class=\"muted\">Сначала пользователь регистрируется и подтверждает email; затем владелец или администратор назначает роль.</p></div></div>"+(truncated?"<p class=\"notice\">Показаны первые 500 участников.</p>":"")+"<div class=\"analytics-table\"><table><thead><tr><th>Участник</th><th>Роль</th><th>Действие</th></tr></thead><tbody>"+rows+"</tbody></table></div></section>";
+  shell(user,member,body,navTeacher);
+  root.querySelectorAll<HTMLButtonElement>("[data-set-role]").forEach(button=>button.addEventListener("click",async()=>{
+    const targetUid=button.dataset.setRole!,select=button.parentElement?.parentElement?.querySelector<HTMLSelectElement>("[data-member-role]");
+    if(!select)return;button.disabled=true;button.textContent="Сохраняем…";
+    try{await call("setMemberRole",{targetUid,role:select.value});notice="Роль участника обновлена.";void renderDashboard(user,member);}
+    catch{button.disabled=false;button.textContent="Повторить";notice="Не удалось изменить роль. Проверьте полномочия.";}
+  }));
+}
 async function attemptsPage(user:User,member:Membership) {
   const [{exams},{groups}]=await Promise.all([
     call<{},{exams:Array<{examId:string;title:string;groupIds:string[]}>}>("listExams",{}),
@@ -299,6 +320,7 @@ async function renderDashboard(user:User,member:Membership) {
   if(active==="Группы"){try{await groupsPage(user,member);}catch{notice="Не удалось загрузить группы из staging.";shell(user,member,empty("Ошибка загрузки","Проверьте Cloud Functions и доступ к staging."),teacher?navTeacher:["Группы","Заявки"]);}return;}
   if(active==="Учащиеся"&&teacher){try{await studentsPage(user,member);}catch{shell(user,member,empty("Список недоступен","Проверьте доступ к группам и staging."),navTeacher);}return;}
   if(active==="Попытки"&&teacher){try{await attemptsPage(user,member);}catch{shell(user,member,empty("Журнал недоступен","Проверьте доступ к экзаменам и staging."),navTeacher);}return;}
+  if(active==="Доступы"&&["owner","admin"].includes(member.role)){try{await accessPage(user,member);}catch{shell(user,member,empty("Управление недоступно","Нужны права владельца или администратора."),navTeacher);}return;}
   if(active==="Заявки"){try{await requestsPage(user,member);}catch{shell(user,member,empty("Ошибка загрузки","Проверьте Cloud Functions и доступ к staging."),teacher?navTeacher:["Группы","Заявки","Экзамены"]);}return;}
   if(active==="Экзамены"&&teacher){try{await examAuthoringPage(user,member);}catch{shell(user,member,empty("Конструктор недоступен","Проверьте доступ к группам и staging."),navTeacher);}return;}
   if(active==="Импорт Excel"&&teacher){try{await importPage(user,member);}catch{shell(user,member,empty("Импорт недоступен","Проверьте доступ к группам и staging."),navTeacher);}return;}
