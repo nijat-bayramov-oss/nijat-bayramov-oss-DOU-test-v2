@@ -376,6 +376,7 @@ export const publishExam = onCall(async(request)=>{
   const policy=request.data?.attemptPolicy??{};
   const selection=["first","best","latest","teacher_selected"].includes(policy.selection)?policy.selection:"best";
   const maxAttempts=policy.maxAttempts===null?null:Math.max(1,Math.min(20,Number(policy.maxAttempts)||1));
+  const durationMinutes=Math.max(0,Math.min(360,Number(policy.durationMinutes)||0));
   const revisionId=db.collection(`orgs/${orgId}/exams/${examId}/revisions`).doc().id;
   const revisionRef=examRef.collection("revisions").doc(revisionId);
   await db.runTransaction(async tx=>{
@@ -383,7 +384,7 @@ export const publishExam = onCall(async(request)=>{
     if(fresh.data()?.status!=="draft")throw new HttpsError("aborted","Статус экзамена изменился.");
     tx.create(revisionRef,{questionSnapshot:questions,scoringVersion:1,createdAt:FieldValue.serverTimestamp()});
     tx.update(examRef,{status:"published",currentRevisionId:revisionId,
-      settings:{...fresh.data()?.settings,attemptPolicy:{allowed:true,maxAttempts,selection}},
+      settings:{...fresh.data()?.settings,attemptPolicy:{allowed:true,maxAttempts,selection,durationMinutes}},
       publishedAt:FieldValue.serverTimestamp(),updatedAt:FieldValue.serverTimestamp()});
   });
   return {examId,revisionId,questionCount:questions.length};
