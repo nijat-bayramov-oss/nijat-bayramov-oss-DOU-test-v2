@@ -180,6 +180,29 @@ export const listGroups = onCall(async (request) => {
     .map((d) => ({ groupId: d.id, name: d.data().name as string, teacherUids: d.data().teacherUids ?? [], joined: joinedIds.includes(d.id) })) };
 });
 
+export const removeStudentFromGroup = onCall(async(request)=>{
+  const orgId=inputOrg(request.data),uid=request.auth?.uid;
+  const actor=await requireTeacher(orgId,uid);
+  const groupId=clean(request.data?.groupId,120),studentUid=clean(request.data?.studentUid,128);
+  if(!groupId||!studentUid)throw new HttpsError("invalid-argument","Выберите группу и учащегося.");
+  const scoped=await requireGroupScope(orgId,groupId,uid!,String(actor.role));
+  const membershipRef=scoped.ref.collection("members").doc(studentUid);
+  const profileRef=db.doc("orgs/"+orgId+"/students/"+studentUid);
+  const auditRef=db.collection("orgs/"+orgId+"/audit").doc();
+  await db.runTransaction(async tx=>{
+    const [group,membership,profile]=await Promise.all([tx.get(scoped.ref),tx.get(membershipRef),tx.get(profileRef)]);
+    if(!group.exists)throw new HttpsError("not-found","Группа не найдена.");
+    if(actor.role==="teacher"&&!(group.data()?.teacherUids as string[]|undefined)?.includes(uid!))
+      throw new HttpsError("permission-denied","Группа больше не назначена преподавателю.");
+    if(!membership.exists||membership.data()?.status!=="active")throw new HttpsError("not-found","Активное членство учащегося не найдено.");
+    tx.update(membershipRef,{status:"removed",removedAt:FieldValue.serverTimestamp(),removedBy:uid});
+    if(profile.exists)tx.update(profileRef,{groupIds:FieldValue.arrayRemove(groupId),updatedAt:FieldValue.serverTimestamp()});
+    tx.create(auditRef,{actorUid:uid,action:"group.student-removed",entityType:"group",entityId:groupId,
+      timestamp:FieldValue.serverTimestamp(),metadata:{studentUid}});
+  });
+  return {groupId,studentUid,removed:true};
+});
+
 export const listStudents = onCall(async(request)=>{
   const orgId=inputOrg(request.data),uid=request.auth?.uid;
   const member=await requireTeacher(orgId,uid);
